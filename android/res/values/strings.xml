@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LPE Tool</string>
+    <string name="shizuku_package">moe.shizuku.privileged.api</string>
+    <string name="ksu_package">me.weishu.kernelsu</string>
+</resources>

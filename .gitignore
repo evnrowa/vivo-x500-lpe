@@ -1,0 +1,7 @@
+.DS_Store
+build/
+*.keystore
+*.idsig
+local.properties
+prebuilt/
+android/lpe_tool.apk
