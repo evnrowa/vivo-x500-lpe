@@ -54,7 +54,7 @@
                     android:paddingTop="3dp"
                     android:paddingRight="8dp"
                     android:paddingBottom="3dp"
-                    android:text="1.0"
+                    android:text="1.2"
                     android:textColor="@color/on_surface_variant"
                     android:textSize="11sp" />
 
@@ -147,7 +147,7 @@
                     android:layout_marginTop="5dp"
                     android:lineSpacingExtra="2dp"
                     android:maxLines="3"
-                    android:text="正在检测 Shizuku 状态与内核环境…"
+                    android:text="正在检测设备与内核环境（无需 Shizuku）…"
                     android:textColor="@color/on_surface_variant"
                     android:textSize="13.5sp" />
 
@@ -234,7 +234,7 @@
 
                         <TextView
                             style="@style/TelemetryLabel"
-                            android:text="SHIZUKU" />
+                            android:text="执行方式" />
 
                         <TextView
                             android:id="@+id/metaShizuku"
@@ -252,7 +252,7 @@
 
                         <TextView
                             style="@style/TelemetryLabel"
-                            android:text="KERNELSU" />
+                            android:text="ROOT 状态" />
 
                         <TextView
                             android:id="@+id/metaKsu"
@@ -293,34 +293,89 @@
             android:paddingBottom="18dp">
 
             <LinearLayout
-                android:id="@+id/btnPrimary"
                 android:layout_width="match_parent"
-                android:layout_height="58dp"
-                android:clickable="true"
-                android:focusable="true"
-                android:gravity="center"
-                android:orientation="horizontal"
-                android:paddingLeft="20dp"
-                android:paddingRight="20dp">
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
 
-                <ImageView
-                    android:id="@+id/primaryIcon"
-                    android:layout_width="20dp"
-                    android:layout_height="20dp"
-                    android:contentDescription="主要操作"
-                    android:src="@drawable/ic_refresh" />
+                <LinearLayout
+                    android:id="@+id/btnPrimary"
+                    android:layout_width="0dp"
+                    android:layout_height="58dp"
+                    android:layout_weight="1"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:orientation="horizontal"
+                    android:paddingLeft="16dp"
+                    android:paddingRight="16dp">
 
-                <TextView
-                    android:id="@+id/primaryLabel"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
+                    <ImageView
+                        android:id="@+id/primaryIcon"
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
+                        android:contentDescription="主要操作"
+                        android:src="@drawable/ic_refresh" />
+
+                    <TextView
+                        android:id="@+id/primaryLabel"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="10dp"
+                        android:fontFamily="sans-serif-medium"
+                        android:includeFontPadding="false"
+                        android:text="正在检查环境…"
+                        android:textSize="16sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/modeSelectorMain"
+                    android:layout_width="114dp"
+                    android:layout_height="58dp"
                     android:layout_marginStart="10dp"
-                    android:fontFamily="sans-serif-medium"
-                    android:includeFontPadding="false"
-                    android:text="正在检查环境…"
-                    android:textSize="16sp"
-                    android:textStyle="bold" />
+                    android:background="@drawable/bg_segmented_track"
+                    android:orientation="vertical"
+                    android:padding="3dp">
+
+                    <TextView
+                        android:id="@+id/btnMainModeApp"
+                        android:layout_width="match_parent"
+                        android:layout_height="0dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_segment_selected"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:fontFamily="sans-serif-medium"
+                        android:gravity="center"
+                        android:text="App 直提"
+                        android:textSize="11.5sp" />
+
+                    <TextView
+                        android:id="@+id/btnMainModeShizuku"
+                        android:layout_width="match_parent"
+                        android:layout_height="0dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_segment_unselected"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:fontFamily="sans-serif-medium"
+                        android:gravity="center"
+                        android:text="Shizuku"
+                        android:textSize="11.5sp" />
+                </LinearLayout>
             </LinearLayout>
+
+            <TextView
+                android:id="@+id/modeHint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:gravity="center"
+                android:lineSpacingExtra="1dp"
+                android:text="App 直提免 Shizuku · 右侧可切换至更稳定的 Shizuku"
+                android:textColor="@color/on_surface_variant"
+                android:textSize="11.5sp" />
 
             <LinearLayout
                 android:layout_width="match_parent"

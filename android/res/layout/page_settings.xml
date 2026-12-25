@@ -159,7 +159,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
-                            android:text="执行加载流程期间防止锁屏"
+                            android:text="提权运行期间防止锁屏"
                             android:textColor="@color/on_surface_variant"
                             android:textSize="12sp" />
                     </LinearLayout>
@@ -179,38 +179,164 @@
                     android:background="@color/outline_variant" />
 
                 <LinearLayout
-                    android:id="@+id/btnSettingsOpenShizuku"
-                    style="@style/SettingsRow">
-
-                    <ImageView
-                        android:layout_width="20dp"
-                        android:layout_height="20dp"
-                        android:contentDescription="Shizuku"
-                        android:src="@drawable/ic_open"
-                        android:tint="@color/on_surface_variant" />
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingLeft="16dp"
+                    android:paddingTop="14dp"
+                    android:paddingRight="16dp"
+                    android:paddingBottom="14dp">
 
                     <TextView
-                        android:layout_width="0dp"
+                        android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginStart="14dp"
-                        android:layout_weight="1"
                         android:fontFamily="sans-serif-medium"
-                        android:text="打开 Shizuku"
+                        android:text="执行方式"
                         android:textColor="@color/on_surface"
                         android:textSize="15sp" />
 
-                    <ImageView
-                        android:layout_width="20dp"
-                        android:layout_height="20dp"
-                        android:contentDescription="前往"
-                        android:src="@drawable/ic_chevron_right"
-                        android:tint="@color/on_surface_muted" />
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="Shizuku 模式（shell 域）更稳定"
+                        android:textColor="@color/on_surface_variant"
+                        android:textSize="12sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_segmented_track"
+                        android:orientation="horizontal"
+                        android:padding="4dp">
+
+                        <TextView
+                            android:id="@+id/btnSettingsModeApp"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_segment_selected"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:fontFamily="sans-serif-medium"
+                            android:gravity="center"
+                            android:text="App 直提"
+                            android:textSize="13sp" />
+
+                        <Space
+                            android:layout_width="4dp"
+                            android:layout_height="1dp" />
+
+                        <TextView
+                            android:id="@+id/btnSettingsModeShizuku"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_segment_unselected"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:fontFamily="sans-serif-medium"
+                            android:gravity="center"
+                            android:text="Shizuku（更稳定）"
+                            android:textSize="13sp" />
+                    </LinearLayout>
                 </LinearLayout>
 
                 <View
                     android:layout_width="match_parent"
                     android:layout_height="1dp"
-                    android:layout_marginLeft="50dp"
+                    android:layout_marginLeft="16dp"
+                    android:layout_marginRight="16dp"
+                    android:background="@color/outline_variant" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingLeft="16dp"
+                    android:paddingTop="14dp"
+                    android:paddingRight="16dp"
+                    android:paddingBottom="14dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="sans-serif-medium"
+                        android:text="Stage C 最大尝试槽数"
+                        android:textColor="@color/on_surface"
+                        android:textSize="15sp" />
+
+                    <TextView
+                        android:id="@+id/stageCSlotHint"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="仅 App 直提生效 · 5 槽最快止损，8/13 槽多博机会"
+                        android:textColor="@color/on_surface_variant"
+                        android:textSize="12sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_segmented_track"
+                        android:orientation="horizontal"
+                        android:padding="4dp">
+
+                        <TextView
+                            android:id="@+id/btnSlots5"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_segment_unselected"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:fontFamily="sans-serif-medium"
+                            android:gravity="center"
+                            android:text="5 槽"
+                            android:textSize="13sp" />
+
+                        <Space
+                            android:layout_width="4dp"
+                            android:layout_height="1dp" />
+
+                        <TextView
+                            android:id="@+id/btnSlots8"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_segment_selected"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:fontFamily="sans-serif-medium"
+                            android:gravity="center"
+                            android:text="8 槽（默认）"
+                            android:textSize="13sp" />
+
+                        <Space
+                            android:layout_width="4dp"
+                            android:layout_height="1dp" />
+
+                        <TextView
+                            android:id="@+id/btnSlots13"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_segment_unselected"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:fontFamily="sans-serif-medium"
+                            android:gravity="center"
+                            android:text="13 槽"
+                            android:textSize="13sp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginLeft="16dp"
                     android:layout_marginRight="16dp"
                     android:background="@color/outline_variant" />
 
@@ -232,42 +358,6 @@
                         android:layout_weight="1"
                         android:fontFamily="sans-serif-medium"
                         android:text="打开 KernelSU 管理器"
-                        android:textColor="@color/on_surface"
-                        android:textSize="15sp" />
-
-                    <ImageView
-                        android:layout_width="20dp"
-                        android:layout_height="20dp"
-                        android:contentDescription="前往"
-                        android:src="@drawable/ic_chevron_right"
-                        android:tint="@color/on_surface_muted" />
-                </LinearLayout>
-
-                <View
-                    android:layout_width="match_parent"
-                    android:layout_height="1dp"
-                    android:layout_marginLeft="50dp"
-                    android:layout_marginRight="16dp"
-                    android:background="@color/outline_variant" />
-
-                <LinearLayout
-                    android:id="@+id/btnSettingsOpenHelp"
-                    style="@style/SettingsRow">
-
-                    <ImageView
-                        android:layout_width="20dp"
-                        android:layout_height="20dp"
-                        android:contentDescription="指南"
-                        android:src="@drawable/ic_info"
-                        android:tint="@color/on_surface_variant" />
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="14dp"
-                        android:layout_weight="1"
-                        android:fontFamily="sans-serif-medium"
-                        android:text="启动 Shizuku 指南"
                         android:textColor="@color/on_surface"
                         android:textSize="15sp" />
 
@@ -304,7 +394,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:fontFamily="monospace"
-                        android:text="LPE Tool 1.0"
+                        android:text="LPE Tool 1.2"
                         android:textColor="@color/on_surface"
                         android:textSize="13sp" />
                 </LinearLayout>
@@ -322,15 +412,16 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="中转接口"
+                        android:text="执行方式"
                         android:textColor="@color/on_surface_variant"
                         android:textSize="13.5sp" />
 
                     <TextView
+                        android:id="@+id/settingsModeAboutValue"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:fontFamily="monospace"
-                        android:text="Shizuku API 13.1.5"
+                        android:text="App 直提"
                         android:textColor="@color/on_surface"
                         android:textSize="13sp" />
                 </LinearLayout>
@@ -356,7 +447,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:fontFamily="monospace"
-                        android:text="vivo X500 Pro (V2608A)"
+                        android:text="vivo X500 Pro (V2608A) 等"
                         android:textColor="@color/on_surface"
                         android:textSize="12.5sp" />
                 </LinearLayout>
@@ -384,39 +475,12 @@
                         android:layout_weight="1.4"
                         android:gravity="end"
                         android:fontFamily="monospace"
-                        android:text="6.18.21-android17-5-g3977fbeb3462-abogki563184321-4k"
+                        android:text="6.18.21-android17-5&#10;g9e335051de51"
                         android:textColor="@color/on_surface"
                         android:textSize="12.5sp" />
                 </LinearLayout>
             </LinearLayout>
 
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:background="@drawable/bg_notice_warning"
-                android:gravity="top"
-                android:orientation="horizontal"
-                android:padding="14dp">
-
-                <ImageView
-                    android:layout_width="18dp"
-                    android:layout_height="18dp"
-                    android:layout_marginTop="1dp"
-                    android:contentDescription="提示"
-                    android:src="@drawable/ic_warning"
-                    android:tint="@color/on_warning_container" />
-
-                <TextView
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="10dp"
-                    android:layout_weight="1"
-                    android:lineSpacingExtra="3dp"
-                    android:text="加载成功后请勿强行停止本应用或结束 2026143204_61821_A175 进程，否则可能触发内核 panic。重启后需重新加载。"
-                    android:textColor="@color/on_warning_container"
-                    android:textSize="12sp" />
-            </LinearLayout>
         </LinearLayout>
     </ScrollView>
 </LinearLayout>

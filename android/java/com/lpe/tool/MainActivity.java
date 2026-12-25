@@ -19,6 +19,8 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
+import android.util.Log;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.SpannableStringBuilder;
@@ -36,11 +38,17 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.BufferedReader;
+import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -58,6 +66,8 @@ public class MainActivity extends Activity {
     private static final String PREFS = "lpe_tool";
     private static final String KEY_THEME = "theme_mode";
     private static final String KEY_KEEP_ON = "keep_on";
+    private static final String KEY_EXEC_MODE = "exec_mode";
+    private static final String KEY_STAGEC_SLOTS = "stagec_max_slots";
     private static final String KEY_LAST_BOOT = "last_run_boot";
 
     private static final String PKG_SHIZUKU = "moe.shizuku.privileged.api";
@@ -66,19 +76,25 @@ public class MainActivity extends Activity {
     private static final String EXP_NAME = "2026143204_61821_A175";
     private static final String RUN_LOG = "lpe_run.log";
     private static final String RUN_SOCK = DIR + "/lpe.sock";
+    private static final int ROOT_SERVER_PORT = 45679;
+    private static final String LOG_TAG = "LPEUMH";
 
     private static final double MIN_UPTIME = 305.0;
     private static final int REQ_SHIZUKU_PERM = 1001;
 
-    private static final String MD5_EXP = "9a8b84834e844bd15ab4ee9d8ce8973a";
+    private static final String MD5_EXP = "ceda16e288b31908e5a0443793b8b7e2";
     private static final String MD5_KSUD = "35711fdcdf67ba12161fa070b30a0872";
     private static final String MD5_KO = "68cf863fcbdadd5a75c37284b8ca9131";
     private static final String MD5_MGR = "b3ad06ba1a5887d7434a9c69b6f7b07b";
 
-    // Exact /proc/version of the only supported kernel build (vivo PD2608B_A_17.0.15.29.W10).
-    private static final String KERNEL_RELEASE_SUPPORTED = "6.18.21-android17-5-g3977fbeb3462-abogki563184321-4k";
-    private static final String KERNEL_VERSION_FULL =
-            "Linux version 6.18.21-android17-5-g3977fbeb3462-abogki563184321-4k (kleaf@build-host) (Android (15323222, +pgo, +bolt, +lto, +mlgo, based on r584948c) clang version 22.0.1 (https://android.googlesource.com/toolchain/llvm-project 2d65e4108033380e6fe8e08b1f1826cd2bfb0c99), LLD 22.0.1 (/mnt/disks/build-disk/src/googleplex-android/llvm-r584948-release/out/llvm-project/llvm 2d65e4108033380e6fe8e08b1f1826cd2bfb0c99)) #1 SMP PREEMPT Sun Sep 20 12:38:44 UTC 2026";
+    // Exact /proc/version of the supported kernel builds (15.29 and 16.5).
+    private static final String KERNEL_RELEASE_LEGACY = "6.18.21-android17-5-g3977fbeb3462-abogki563184321-4k";
+    private static final String KERNEL_RELEASE_CURRENT = "6.18.21-android17-5-g9e335051de51-abogki585429938-4k";
+    private static final String KERNEL_RELEASES_TEXT = KERNEL_RELEASE_CURRENT;
+    private static final String[] KERNEL_VERSIONS_FULL = {
+            "Linux version 6.18.21-android17-5-g3977fbeb3462-abogki563184321-4k (kleaf@build-host) (Android (15323222, +pgo, +bolt, +lto, +mlgo, based on r584948c) clang version 22.0.1 (https://android.googlesource.com/toolchain/llvm-project 2d65e4108033380e6fe8e08b1f1826cd2bfb0c99), LLD 22.0.1 (/mnt/disks/build-disk/src/googleplex-android/llvm-r584948-release/out/llvm-project/llvm 2d65e4108033380e6fe8e08b1f1826cd2bfb0c99)) #1 SMP PREEMPT Sun Sep 20 12:38:44 UTC 2026",
+            "Linux version 6.18.21-android17-5-g9e335051de51-abogki585429938-4k (kleaf@build-host) (Android (15323222, +pgo, +bolt, +lto, +mlgo, based on r584948c) clang version 22.0.1 (https://android.googlesource.com/toolchain/llvm-project 2d65e4108033380e6fe8e08b1f1826cd2bfb0c99), LLD 22.0.1 (/mnt/disks/build-disk/src/googleplex-android/llvm-r584948-release/out/llvm-project/llvm 2d65e4108033380e6fe8e08b1f1826cd2bfb0c99)) #1 SMP PREEMPT Tue Nov 17 10:54:11 UTC 2026",
+    };
 
 
     private static final String PROBE_SCRIPT =
@@ -114,7 +130,6 @@ public class MainActivity extends Activity {
     private static final int PAGE_MAIN = 0;
     private static final int PAGE_LOG = 1;
     private static final int PAGE_SETTINGS = 2;
-    private static final int PAGE_HELP = 3;
 
     private enum Phase {
         INIT, NO_SHIZUKU, NO_PERMISSION, WAIT_UPTIME, READY, RUNNING, SUCCESS, FAILED, NEED_REBOOT, UNSUPPORTED
@@ -153,16 +168,14 @@ public class MainActivity extends Activity {
         String mgrMd5 = "";
         double uptime = 0;
         boolean ksu = false;
+        boolean rootChannelOk = false;
+        String rootCtx = "";
         int logDone = 0;
         int shizukuUid = -1;
         int apiVersion = -1;
 
-        boolean modelOk() {
-            return "V2608A".equals(model);
-        }
-
         boolean kernelOk() {
-            return KERNEL_VERSION_FULL.equals(kver);
+            return KERNEL_RELEASE_CURRENT.equals(kernel);
         }
 
         boolean suOk() {
@@ -192,7 +205,15 @@ public class MainActivity extends Activity {
             e.sdk = String.valueOf(Build.VERSION.SDK_INT);
             String osv = System.getProperty("os.version");
             e.kernel = osv == null ? "" : osv;
-            e.uptime = readLocalUptime();
+            double up = 0;
+            try {
+                String uline = readTextQuietly("/proc/uptime").trim();
+                int sp = uline.indexOf(' ');
+                up = Double.parseDouble(sp > 0 ? uline.substring(0, sp) : uline);
+            } catch (Throwable t) {
+                up = android.os.SystemClock.elapsedRealtime() / 1000.0;
+            }
+            e.uptime = up;
             e.probeOk = false;
             return e;
         }
@@ -231,11 +252,11 @@ public class MainActivity extends Activity {
     private final ArrayList<LogEntry> logEntries = new ArrayList<>();
 
     private boolean destroyed = false;
+    private PowerManager.WakeLock wakeLock;
     private boolean flowRunning = false;
     private boolean probeInFlight = false;
     private int currentPage = PAGE_MAIN;
-    private int helpReturnPage = PAGE_MAIN;
-    private int secondaryAction = 0; // 0 none, 1 refresh, 2 help, 3 log
+    private int secondaryAction = 0; // 1 refresh
 
     private Phase phase = Phase.INIT;
     private String phaseMessage = "正在检查 Shizuku 与设备环境…";
@@ -246,7 +267,15 @@ public class MainActivity extends Activity {
 
     private volatile int flowStage = 0;
     private volatile String flowDetail = "";
-    private volatile ShizukuRemoteProcess tailProcess;
+    private volatile int flowPercent = 0;
+    private volatile String flowStepTitle = "";
+    private volatile int appRaceStage = 0;
+    private volatile long lastProgressMs = 0;
+    private volatile java.lang.Process tailProcess;
+    private volatile boolean shizukuTailStop = false;
+    private volatile ShizukuRemoteProcess shizukuTailProc;
+    private Thread shizukuTailThread;
+    private volatile File currentRunLogFile;
     private volatile boolean tailStop = false;
     private volatile String tailEndReason = null;
     private volatile CountDownLatch runTerminalLatch;
@@ -264,8 +293,6 @@ public class MainActivity extends Activity {
     private View logContainer;
     private View settingsTopBar;
     private View settingsContent;
-    private View helpTopBar;
-    private View helpContent;
 
     // Main page
     private AmbientBackdropView ambientBackdrop;
@@ -305,18 +332,19 @@ public class MainActivity extends Activity {
     private TextView btnThemeLight;
     private TextView btnThemeDark;
     private Switch switchKeepOn;
-    private View btnSettingsOpenShizuku;
     private View btnSettingsOpenKsu;
-    private View btnSettingsOpenHelp;
+    private TextView btnMainModeApp;
+    private TextView btnMainModeShizuku;
+    private TextView btnSettingsModeApp;
+    private TextView btnSettingsModeShizuku;
+    private TextView modeHint;
+    private TextView settingsModeAboutValue;
+    private TextView btnSlots5;
+    private TextView btnSlots8;
+    private TextView btnSlots13;
+    private TextView stageCSlotHint;
 
-    // Help page
-    private ImageView btnHelpBack;
-    private TextView guideAdbCmd;
-    private TextView btnCopyAdb;
-    private TextView btnHelpShizuku;
-    private TextView btnHelpWireless;
-
-    private View[] pages = new View[4];
+    private View[] pages = new View[3];
 
     private final Runnable uptimeTicker = new Runnable() {
         @Override
@@ -395,10 +423,6 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (currentPage == PAGE_HELP) {
-            showPage(helpReturnPage);
-            return;
-        }
         if (currentPage != PAGE_MAIN) {
             showPage(PAGE_MAIN);
             return;
@@ -427,6 +451,10 @@ public class MainActivity extends Activity {
             tailEndReason = "destroyed";
             latch.countDown();
         }
+        shizukuTailStop = true;
+        if (shizukuTailProc != null) {
+            try { shizukuTailProc.destroy(); } catch (Throwable ignored) {}
+        }
         worker.shutdown();
         super.onDestroy();
     }
@@ -439,8 +467,6 @@ public class MainActivity extends Activity {
         logContainer = findViewById(R.id.logContainer);
         settingsTopBar = findViewById(R.id.settingsTopBar);
         settingsContent = findViewById(R.id.settingsContent);
-        helpTopBar = findViewById(R.id.helpTopBar);
-        helpContent = findViewById(R.id.helpContent);
 
         ambientBackdrop = findViewById(R.id.ambientBackdrop);
         phasePill = findViewById(R.id.phasePill);
@@ -477,20 +503,22 @@ public class MainActivity extends Activity {
         btnThemeLight = findViewById(R.id.btnThemeLight);
         btnThemeDark = findViewById(R.id.btnThemeDark);
         switchKeepOn = findViewById(R.id.switchKeepOn);
-        btnSettingsOpenShizuku = findViewById(R.id.btnSettingsOpenShizuku);
         btnSettingsOpenKsu = findViewById(R.id.btnSettingsOpenKsu);
-        btnSettingsOpenHelp = findViewById(R.id.btnSettingsOpenHelp);
+        btnMainModeApp = findViewById(R.id.btnMainModeApp);
+        btnMainModeShizuku = findViewById(R.id.btnMainModeShizuku);
+        btnSettingsModeApp = findViewById(R.id.btnSettingsModeApp);
+        btnSettingsModeShizuku = findViewById(R.id.btnSettingsModeShizuku);
+        modeHint = findViewById(R.id.modeHint);
+        settingsModeAboutValue = findViewById(R.id.settingsModeAboutValue);
+        btnSlots5 = findViewById(R.id.btnSlots5);
+        btnSlots8 = findViewById(R.id.btnSlots8);
+        btnSlots13 = findViewById(R.id.btnSlots13);
+        stageCSlotHint = findViewById(R.id.stageCSlotHint);
 
-        btnHelpBack = findViewById(R.id.btnHelpBack);
-        guideAdbCmd = findViewById(R.id.guideAdbCmd);
-        btnCopyAdb = findViewById(R.id.btnCopyAdb);
-        btnHelpShizuku = findViewById(R.id.btnHelpShizuku);
-        btnHelpWireless = findViewById(R.id.btnHelpWireless);
 
         pages[PAGE_MAIN] = findViewById(R.id.pageMain);
         pages[PAGE_LOG] = findViewById(R.id.pageLog);
         pages[PAGE_SETTINGS] = findViewById(R.id.pageSettings);
-        pages[PAGE_HELP] = findViewById(R.id.pageHelp);
     }
 
     @SuppressWarnings("deprecation")
@@ -510,8 +538,6 @@ public class MainActivity extends Activity {
         final int logBottomBase = logContainer.getPaddingBottom();
         final int settingsTopBase = settingsTopBar.getPaddingTop();
         final int settingsBottomBase = settingsContent.getPaddingBottom();
-        final int helpTopBase = helpTopBar.getPaddingTop();
-        final int helpBottomBase = helpContent.getPaddingBottom();
 
         rootContainer.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override
@@ -524,8 +550,6 @@ public class MainActivity extends Activity {
                 setPaddingBottom(logContainer, logBottomBase + bottom);
                 setPaddingTop(settingsTopBar, settingsTopBase + top);
                 setPaddingBottom(settingsContent, settingsBottomBase + bottom);
-                setPaddingTop(helpTopBar, helpTopBase + top);
-                setPaddingBottom(helpContent, helpBottomBase + bottom);
                 return insets;
             }
         });
@@ -550,11 +574,8 @@ public class MainActivity extends Activity {
     }
 
     private void showPageInternal(int page, boolean animate) {
-        if (page < PAGE_MAIN || page > PAGE_HELP) {
+        if (page < PAGE_MAIN || page > PAGE_SETTINGS) {
             page = PAGE_MAIN;
-        }
-        if (page == PAGE_HELP && currentPage != PAGE_HELP) {
-            helpReturnPage = (currentPage == PAGE_SETTINGS) ? PAGE_SETTINGS : PAGE_MAIN;
         }
         int prev = currentPage;
         currentPage = page;
@@ -638,12 +659,6 @@ public class MainActivity extends Activity {
                 showPage(PAGE_MAIN);
             }
         });
-        btnHelpBack.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                showPage(helpReturnPage);
-            }
-        });
         btnCopyLog.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -655,28 +670,6 @@ public class MainActivity extends Activity {
             public void onClick(View v) {
                 clearLogs();
                 addLogEntry(new LogEntry("[app] 日志显示已清空（不影响设备上的运行日志）", LOG_APP));
-            }
-        });
-        btnCopyAdb.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                copyToClipboard("Shizuku 启动命令", guideAdbCmd.getText().toString());
-            }
-        });
-        btnHelpShizuku.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                openShizuku();
-            }
-        });
-        btnHelpWireless.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                try {
-                    startActivity(new Intent(Settings.ACTION_WIRELESS_SETTINGS));
-                } catch (Throwable t) {
-                    toast("无法打开无线设置：" + t);
-                }
             }
         });
         btnThemeSystem.setOnClickListener(new View.OnClickListener() {
@@ -713,18 +706,49 @@ public class MainActivity extends Activity {
                 openKsuManager();
             }
         });
-        btnSettingsOpenShizuku.setOnClickListener(new View.OnClickListener() {
+        btnMainModeApp.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                openShizuku();
+                setExecMode("app");
             }
         });
-        btnSettingsOpenHelp.setOnClickListener(new View.OnClickListener() {
+        btnMainModeShizuku.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                showPage(PAGE_HELP);
+                setExecMode("shizuku");
             }
         });
+        btnSettingsModeApp.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setExecMode("app");
+            }
+        });
+        btnSettingsModeShizuku.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setExecMode("shizuku");
+            }
+        });
+        btnSlots5.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setStageCMaxSlots(5);
+            }
+        });
+        btnSlots8.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setStageCMaxSlots(8);
+            }
+        });
+        btnSlots13.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setStageCMaxSlots(13);
+            }
+        });
+        updateExecModeButtons();
     }
 
     private void setupShizukuListeners() {
@@ -775,31 +799,32 @@ public class MainActivity extends Activity {
             updateUi();
             return;
         }
-        boolean alive = ShizukuBridge.isBinderAlive();
-        if (!alive) {
-            env = Env.local();
-            uptimeAtProbe = env.uptime;
-            uptimeAtProbeMs = SystemClock.elapsedRealtime();
-            phase = Phase.NO_SHIZUKU;
-            phaseMessage = isPackageInstalled(PKG_SHIZUKU)
-                    ? "请先启动 Shizuku 服务" : "未检测到 Shizuku 应用";
-            stopUptimeTicker();
-            updateUi();
-            return;
-        }
-        if (!ShizukuBridge.hasPermission()) {
-            env = Env.local();
-            uptimeAtProbe = env.uptime;
-            uptimeAtProbeMs = SystemClock.elapsedRealtime();
-            phase = Phase.NO_PERMISSION;
-            phaseMessage = "允许本应用使用 Shizuku 后继续";
-            stopUptimeTicker();
-            updateUi();
-            return;
+        if (isShizukuMode()) {
+            if (!ShizukuBridge.isBinderAlive()) {
+                env = Env.local();
+                env.enforce = readTextQuietly("/sys/fs/selinux/enforce").trim();
+                phase = Phase.NO_SHIZUKU;
+                phaseMessage = isPackageInstalled(PKG_SHIZUKU)
+                        ? "Shizuku 服务未运行（可用右侧选择器切回 App 直提）"
+                        : "未检测到 Shizuku（可用右侧选择器切回 App 直提）";
+                stopUptimeTicker();
+                updateUi();
+                return;
+            }
+            if (!ShizukuBridge.hasPermission()) {
+                env = Env.local();
+                env.enforce = readTextQuietly("/sys/fs/selinux/enforce").trim();
+                phase = Phase.NO_PERMISSION;
+                phaseMessage = "请授予 Shizuku 权限，或用右侧选择器切回 App 直提";
+                stopUptimeTicker();
+                updateUi();
+                return;
+            }
         }
         probeInFlight = true;
         phase = Phase.INIT;
-        phaseMessage = "正在检查 Shizuku 与设备环境…";
+        phaseMessage = isShizukuMode() ? "正在检查 Shizuku 与设备环境…" : "正在检查设备与应用域环境…";
+        stopUptimeTicker();
         updateUi();
         worker.execute(new Runnable() {
             @Override
@@ -809,11 +834,7 @@ public class MainActivity extends Activity {
                     @Override
                     public void run() {
                         probeInFlight = false;
-                        if (destroyed) {
-                            return;
-                        }
-                        if (flowRunning) {
-                            env = e;
+                        if (destroyed || flowRunning) {
                             return;
                         }
                         applyEnv(e);
@@ -824,31 +845,191 @@ public class MainActivity extends Activity {
     }
 
     private Env probeEnv() {
+        if (isShizukuMode()) {
+            return probeShizukuEnv();
+        }
+        return probeLocalEnv();
+    }
+
+    private Env probeLocalEnv() {
         Env e = new Env();
-        ShizukuBridge.Result r = ShizukuBridge.run(PROBE_SCRIPT, DIR, 30);
-        e.raw = r.output;
-        if (r.timedOut || r.output == null || r.output.trim().isEmpty()) {
-            e.probeError = r.timedOut ? "环境探测超时" : ("环境探测失败 rc=" + r.exitCode);
+        try {
+            e.model = Build.MODEL == null ? "" : Build.MODEL;
+            e.release = Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE;
+            e.sdk = String.valueOf(Build.VERSION.SDK_INT);
+            try {
+                e.kernel = android.system.Os.uname().release;
+            } catch (Throwable t) {
+                String osv = System.getProperty("os.version");
+                e.kernel = osv == null ? "" : osv;
+            }
+            double up = 0;
+            try {
+                String uline = readTextQuietly("/proc/uptime").trim();
+                int sp = uline.indexOf(' ');
+                up = Double.parseDouble(sp > 0 ? uline.substring(0, sp) : uline);
+            } catch (Throwable t) {
+                up = android.os.SystemClock.elapsedRealtime() / 1000.0;
+            }
+            e.uptime = up;
+            String bid = readTextQuietly("/proc/sys/kernel/random/boot_id").trim();
+            if (bid.isEmpty()) {
+                bid = readBootIdFallback(e.uptime);
+            }
+            e.bootId = bid;
+            e.ctx = readTextQuietly("/proc/self/attr/current").trim();
+            String enf = readTextQuietly("/sys/fs/selinux/enforce").trim();
+            if (!enf.isEmpty()) {
+                e.enforce = enf.startsWith("1") ? "Enforcing" : "Permissive";
+            } else {
+                e.enforce = "Enforcing";
+            }
+            e.expPid = findPayloadPid();
+            File marker = new File(getFilesDir(), "umh_marker.txt");
+            String mtxt = readTextQuietly(marker.getAbsolutePath());
+            File runLog = new File(getFilesDir(), "lpe_run.log");
+            String ltxt = readTextQuietly(runLog.getAbsolutePath());
+            String lastBootPref = prefs.getString(KEY_LAST_BOOT, "");
+            boolean markerThisBoot = !e.bootId.isEmpty() && e.bootId.equals(lastBootPref);
+            e.logDone = markerThisBoot && (mtxt.contains("KSU_HELPER_DONE") || ltxt.contains("PAUSE_RETAIN")) ? 1 : 0;
+            String modules = readTextQuietly("/proc/modules");
+            e.ksu = modules.contains("kernelsu ") || (markerThisBoot && mtxt.contains("RESULT=KSU_LIVE"));
+            String rootId = queryRootServer("id", 1000);
+            if (rootId.contains("uid=0(root)") || rootId.contains("uid=0")) {
+                e.rootChannelOk = true;
+                e.su = rootId.trim();
+                int ci = e.su.indexOf("context=");
+                if (ci >= 0) {
+                    e.rootCtx = e.su.substring(ci + 8).trim();
+                    int sp = e.rootCtx.indexOf(' ');
+                    if (sp > 0) e.rootCtx = e.rootCtx.substring(0, sp);
+                }
+            }
+            e.mgr = getPackageManager().getLaunchIntentForPackage(PKG_KSU) != null ? "installed" : "";
+            e.probeOk = true;
+        } catch (Throwable t) {
             e.probeOk = false;
-            return e;
+            e.probeError = "本地环境探测异常：" + t;
         }
-        parseEnv(e, r.output);
-        e.shizukuUid = ShizukuBridge.serverUid();
-        e.apiVersion = ShizukuBridge.apiVersion();
-        String ctx = ShizukuBridge.seLinuxContext();
-        if (ctx != null && !ctx.isEmpty()) {
-            e.ctx = ctx;
-        }
-        e.probeOk = true;
         return e;
     }
 
-    private static void parseEnv(Env e, String out) {
+    private static String readTextQuietly(String path) {
+        FileInputStream in = null;
+        try {
+            in = new FileInputStream(path);
+            byte[] buf = new byte[8192];
+            StringBuilder sb = new StringBuilder();
+            int n;
+            while ((n = in.read(buf)) > 0 && sb.length() < 65536) {
+                for (int i = 0; i < n; i++) {
+                    byte b = buf[i];
+                    if (b != 0) sb.append((char) (b & 0xff));
+                }
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            return "";
+        } finally {
+            if (in != null) {
+                try { in.close(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static String readBootIdFallback(double uptimeSec) {
+        String st = readTextQuietly("/proc/stat");
+        for (String line : st.split("\n")) {
+            if (line.startsWith("btime ")) {
+                return "btime:" + line.substring(6).trim();
+            }
+        }
+        long bootSec = (System.currentTimeMillis() - (long) (uptimeSec * 1000L)) / 1000L;
+        return "bt:" + bootSec;
+    }
+
+    private String findPayloadPid() {
+        File proc = new File("/proc");
+        File[] dirs = proc.listFiles();
+        if (dirs == null) return "";
+        StringBuilder out = new StringBuilder();
+        int self = android.os.Process.myPid();
+        for (File d : dirs) {
+            String n = d.getName();
+            boolean num = true;
+            for (int i = 0; i < n.length(); i++) {
+                if (!Character.isDigit(n.charAt(i))) { num = false; break; }
+            }
+            if (!num) continue;
+            int pid = Integer.parseInt(n);
+            if (pid == self) continue;
+            String cmd = readTextQuietly(new File(d, "cmdline").getAbsolutePath()).trim();
+            if (cmd.startsWith(getApplicationInfo().nativeLibraryDir + "/libpayload.so")) {
+                if (out.length() > 0) out.append(',');
+                out.append(pid);
+            }
+        }
+        return out.toString();
+    }
+
+    private static String queryRootServer(String cmd, int timeoutMs) {
+        Socket s = new Socket();
+        try {
+            s.setSoTimeout(timeoutMs);
+            s.connect(new InetSocketAddress("127.0.0.1", ROOT_SERVER_PORT), timeoutMs);
+            OutputStream os = s.getOutputStream();
+            os.write((cmd + "\n").getBytes(StandardCharsets.UTF_8));
+            os.flush();
+            StringBuilder sb = new StringBuilder();
+            byte[] buf = new byte[2048];
+            int n;
+            while (sb.length() < 16384) {
+                try {
+                    n = s.getInputStream().read(buf);
+                } catch (SocketTimeoutException te) {
+                    break;
+                }
+                if (n <= 0) break;
+                for (int i = 0; i < n; i++) sb.append((char) (buf[i] & 0xff));
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            return "";
+        } finally {
+            try { s.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private Env probeShizukuEnv() {
+        Env e = new Env();
+        try {
+            ShizukuBridge.Result r = ShizukuBridge.run(PROBE_SCRIPT, DIR, 30);
+            e.raw = r.output == null ? "" : r.output;
+            if (r.timedOut || e.raw.trim().isEmpty()) {
+                e.probeError = r.timedOut ? "Shizuku 环境探测超时" : ("Shizuku 环境探测失败 rc=" + r.exitCode);
+                e.probeOk = false;
+                return e;
+            }
+            parseShizukuEnv(e, e.raw);
+            e.shizukuUid = ShizukuBridge.serverUid();
+            e.apiVersion = ShizukuBridge.apiVersion();
+            String sctx = ShizukuBridge.seLinuxContext();
+            if (sctx != null && !sctx.isEmpty()) {
+                e.ctx = sctx;
+            }
+            e.rootChannelOk = e.suOk();
+            e.probeOk = true;
+        } catch (Throwable t) {
+            e.probeError = "Shizuku 探测异常：" + t;
+            e.probeOk = false;
+        }
+        return e;
+    }
+
+    private static void parseShizukuEnv(Env e, String out) {
         for (String line : out.split("\n")) {
             int idx = line.indexOf('=');
-            if (idx <= 0) {
-                continue;
-            }
+            if (idx <= 0) continue;
             String k = line.substring(0, idx).trim();
             String v = line.substring(idx + 1).trim();
             switch (k) {
@@ -878,13 +1059,16 @@ public class MainActivity extends Activity {
                 case "LOGDONE":
                     try { e.logDone = Integer.parseInt(v); } catch (Throwable ignored) {}
                     break;
-                default:
-                    break;
+                default: break;
             }
         }
     }
 
     private void applyEnv(Env e) {
+        if (isShizukuMode()) {
+            applyShizukuEnv(e);
+            return;
+        }
         env = e;
         uptimeAtProbe = e.uptime;
         uptimeAtProbeMs = SystemClock.elapsedRealtime();
@@ -896,30 +1080,16 @@ public class MainActivity extends Activity {
             updateUi();
             return;
         }
-        if (e.ksu && e.suOk()) {
-            phase = Phase.SUCCESS;
-            phaseMessage = "su 可用";
-            stopUptimeTicker();
-            updateUi();
-            return;
-        }
-        if (e.ksu && !e.suOk()) {
-            phase = Phase.FAILED;
-            phaseMessage = "KernelSU 已加载，但 su 校验失败";
-            stopUptimeTicker();
-            updateUi();
-            return;
-        }
-        if (!e.modelOk()) {
-            phase = Phase.UNSUPPORTED;
-            phaseMessage = "仅支持 V2608A（当前 " + e.model + "）";
-            stopUptimeTicker();
-            updateUi();
-            return;
-        }
         if (!e.kernelOk()) {
             phase = Phase.UNSUPPORTED;
-            phaseMessage = "仅支持内核 " + KERNEL_RELEASE_SUPPORTED;
+            phaseMessage = "仅支持内核 " + KERNEL_RELEASE_CURRENT;
+            stopUptimeTicker();
+            updateUi();
+            return;
+        }
+        if (e.ksu || (e.rootChannelOk && e.logDone > 0)) {
+            phase = Phase.SUCCESS;
+            phaseMessage = e.ksu ? "KernelSU LKM 已加载（Live）· Root 就绪" : "Root 服务已就绪（uid=0）";
             stopUptimeTicker();
             updateUi();
             return;
@@ -928,14 +1098,8 @@ public class MainActivity extends Activity {
             attachExistingRun();
             return;
         }
-        if (e.expRunning() && e.logDone > 0) {
-            phase = Phase.NEED_REBOOT;
-            phaseMessage = "本次开机已执行过 exploit，请重启手机";
-            stopUptimeTicker();
-            updateUi();
-            return;
-        }
-        if (!e.bootId.isEmpty() && e.bootId.equals(lastRunBoot)) {
+        if ((e.expRunning() && e.logDone > 0)
+                || (!e.bootId.isEmpty() && e.bootId.equals(lastRunBoot))) {
             phase = Phase.NEED_REBOOT;
             phaseMessage = "本次开机已执行过 exploit，请重启手机";
             stopUptimeTicker();
@@ -950,9 +1114,273 @@ public class MainActivity extends Activity {
             return;
         }
         phase = Phase.READY;
-        phaseMessage = "Shizuku 中转就绪";
+        phaseMessage = "应用域直提已就绪（无需 Shizuku）";
         stopUptimeTicker();
         updateUi();
+    }
+
+    private void applyShizukuEnv(Env e) {
+        env = e;
+        uptimeAtProbe = e.uptime;
+        uptimeAtProbeMs = SystemClock.elapsedRealtime();
+        lastRunBoot = prefs.getString(KEY_LAST_BOOT, "");
+        if (!e.probeOk) {
+            phase = Phase.FAILED;
+            phaseMessage = e.probeError;
+            stopUptimeTicker();
+            updateUi();
+            return;
+        }
+        if (e.ksu) {
+            phase = Phase.SUCCESS;
+            phaseMessage = e.suOk() ? "KernelSU LKM 已加载（Live）· su 可用" : "KernelSU LKM 已加载（Live）";
+            stopUptimeTicker();
+            updateUi();
+            return;
+        }
+        if (!KERNEL_RELEASE_CURRENT.equals(e.kernel) && !KERNEL_RELEASE_LEGACY.equals(e.kernel)) {
+            phase = Phase.UNSUPPORTED;
+            phaseMessage = "不支持的内核构建（" + e.kernel + "）";
+            stopUptimeTicker();
+            updateUi();
+            return;
+        }
+        if (e.expRunning() && e.logDone == 0) {
+            flowRunning = true;
+            flowStage = 3;
+            flowDetail = "检测到正在运行的 Shizuku exploit，重新接入日志…";
+            phase = Phase.RUNNING;
+            phaseMessage = flowDetail;
+            runTerminalLatch = new CountDownLatch(1);
+            setKeepScreenOn(true);
+            setWakeLock(true);
+            updateUi();
+            worker.execute(new Runnable() {
+                @Override
+                public void run() {
+                    attachShizukuTailAndMonitor(600);
+                }
+            });
+            return;
+        }
+        if ((e.expRunning() && e.logDone > 0)
+                || (!e.bootId.isEmpty() && e.bootId.equals(lastRunBoot))) {
+            phase = Phase.NEED_REBOOT;
+            phaseMessage = "本次开机已执行过 exploit，请重启手机";
+            stopUptimeTicker();
+            updateUi();
+            return;
+        }
+        if (e.uptime < MIN_UPTIME) {
+            phase = Phase.WAIT_UPTIME;
+            phaseMessage = "系统启动 " + (int) e.uptime + " / " + (int) MIN_UPTIME + " 秒";
+            startUptimeTicker();
+            updateUi();
+            return;
+        }
+        phase = Phase.READY;
+        phaseMessage = "Shizuku 中转就绪（shell 域，更稳定）";
+        stopUptimeTicker();
+        updateUi();
+    }
+
+    private boolean isShizukuMode() {
+        return prefs != null && "shizuku".equals(prefs.getString(KEY_EXEC_MODE, "app"));
+    }
+
+    private void setExecMode(String mode) {
+        if (flowRunning) {
+            toast("提权运行中，请勿切换执行方式");
+            updateExecModeButtons();
+            return;
+        }
+        String target = "shizuku".equals(mode) ? "shizuku" : "app";
+        String cur = prefs.getString(KEY_EXEC_MODE, "app");
+        prefs.edit().putString(KEY_EXEC_MODE, target).apply();
+        updateExecModeButtons();
+        if (!target.equals(cur)) {
+            log(target.equals("shizuku")
+                    ? "已切换执行方式：Shizuku（shell 域，更稳定）"
+                    : "已切换执行方式：App 直提（免 Shizuku）", LOG_APP);
+            refreshState();
+        }
+    }
+
+    private void styleModeTab(TextView b, boolean sel) {
+        if (b == null) return;
+        b.setBackgroundResource(sel ? R.drawable.bg_segment_selected : R.drawable.bg_segment_unselected);
+        b.setTextColor(c(sel ? R.color.on_primary_container : R.color.on_surface_variant));
+        b.setTypeface(null, sel ? Typeface.BOLD : Typeface.NORMAL);
+    }
+
+    private void updateExecModeButtons() {
+        if (btnMainModeApp == null || prefs == null) return;
+        boolean sh = isShizukuMode();
+        styleModeTab(btnMainModeApp, !sh);
+        styleModeTab(btnMainModeShizuku, sh);
+        styleModeTab(btnSettingsModeApp, !sh);
+        styleModeTab(btnSettingsModeShizuku, sh);
+        if (settingsModeAboutValue != null) {
+            settingsModeAboutValue.setText(sh ? "Shizuku" : "App 直提");
+        }
+        if (modeHint != null) {
+            modeHint.setText(sh ? "Shizuku 模式（shell 域）更稳定 · 需 Shizuku 运行并授权"
+                    : "App 直提免 Shizuku · 右侧可切换至更稳定的 Shizuku");
+        }
+        int maxSlots = prefs.getInt(KEY_STAGEC_SLOTS, 8);
+        if (maxSlots != 5 && maxSlots != 8 && maxSlots != 13) maxSlots = 8;
+        styleModeTab(btnSlots5, maxSlots == 5);
+        styleModeTab(btnSlots8, maxSlots == 8);
+        styleModeTab(btnSlots13, maxSlots == 13);
+        float sa = sh ? 0.45f : 1f;
+        if (btnSlots5 != null) btnSlots5.setAlpha(sa);
+        if (btnSlots8 != null) btnSlots8.setAlpha(sa);
+        if (btnSlots13 != null) btnSlots13.setAlpha(sa);
+        if (stageCSlotHint != null) {
+            stageCSlotHint.setText(sh ? "仅 App 直提生效（当前已选 Shizuku，此项暂不参与）"
+                    : "仅 App 直提生效 · 5 槽最快止损，8/13 槽多博机会");
+        }
+    }
+
+    private void setStageCMaxSlots(int n) {
+        if (flowRunning) {
+            toast("提权运行中，请勿修改槽数");
+            updateExecModeButtons();
+            return;
+        }
+        prefs.edit().putInt(KEY_STAGEC_SLOTS, n).apply();
+        updateExecModeButtons();
+        log("Stage C 最大尝试槽数已设为 " + n + "（App 直提生效）", LOG_APP);
+        if (isShizukuMode()) toast("已保存；该项仅在 App 直提模式下生效");
+    }
+
+    private void setProgress(int percent, String stepTitle, String detail) {
+        if (phase == Phase.RUNNING && percent < flowPercent) {
+            return;
+        }
+        flowPercent = Math.max(0, Math.min(100, percent));
+        if (stepTitle != null && !stepTitle.isEmpty()) flowStepTitle = stepTitle;
+        if (detail != null) flowDetail = detail;
+        phaseMessage = flowDetail;
+        lastProgressMs = SystemClock.elapsedRealtime();
+        ui.post(new Runnable() {
+            @Override
+            public void run() {
+                if (!destroyed && phase == Phase.RUNNING) {
+                    updateUi();
+                }
+            }
+        });
+    }
+
+    private static int parseIntAfter(String s, String key) {
+        int i = s.indexOf(key);
+        if (i < 0) return -1;
+        i += key.length();
+        int j = i;
+        while (j < s.length() && s.charAt(j) >= '0' && s.charAt(j) <= '9') j++;
+        if (j == i) return -1;
+        try { return Integer.parseInt(s.substring(i, j)); } catch (Throwable t) { return -1; }
+    }
+
+    private void onAppProgressLine(String line, boolean fromHelper) {
+        if (isShizukuMode() || !flowRunning || line == null) return;
+        if (!fromHelper) {
+            if (line.contains("=== STAGEA attempt")) {
+                appRaceStage = 1;
+                int st = parseIntAfter(line, "stage=");
+                setProgress(8, "阶段 1/5 · 初始竞态准备",
+                        "正在进行第 " + (st >= 0 ? st + 1 : 1) + " 组尝试…");
+            } else if (line.contains("STAGEA_SUCCESS")) {
+                appRaceStage = 2;
+                setProgress(20, "阶段 2/5 · 解除系统限制",
+                        "基础准备完成，开始解除限制…");
+            } else if (line.contains("=== STAGEB WRITE slot=")) {
+                appRaceStage = 2;
+                int sl = parseIntAfter(line, "slot=");
+                int tries = parseIntAfter(line, "try=");
+                int budget = 8;
+                int ti = line.indexOf("try=");
+                if (ti >= 0) {
+                    int slash = line.indexOf('/', ti + 4);
+                    if (slash >= 0) {
+                        try { budget = Integer.parseInt(line.substring(slash + 1).replaceAll("[^0-9].*$", "")); }
+                        catch (Throwable ignored) {}
+                    }
+                }
+                int pct = 21 + (budget > 0 && tries > 0 ? Math.min(12, ((tries - 1) * 12) / budget) : 0);
+                setProgress(pct, "阶段 2/5 · 解除系统限制",
+                        "正在进行第 " + (tries > 0 ? tries : 1) + "/" + budget + " 次尝试…");
+            } else if (line.contains("RACE_WIN")) {
+                if (appRaceStage == 3) {
+                    setProgress(Math.max(flowPercent, 42), flowStepTitle,
+                            "竞态已命中，正在准备触发…");
+                } else if (appRaceStage == 2) {
+                    setProgress(25, flowStepTitle, "竞态已命中，正在执行修改…");
+                } else if (appRaceStage == 1) {
+                    setProgress(12, flowStepTitle, "竞态已命中，正在读取地址…");
+                }
+            } else if (line.contains("STAGEB_SAFE_MISS")) {
+                int sl = parseIntAfter(line, "slot=");
+                setProgress(flowPercent, "阶段 2/5 · 解除系统限制",
+                        "第 " + (sl + 1) + " 个槽位未生效，自动重试…");
+            } else if (line.contains("STAGEB_TRIGGERED")) {
+                appRaceStage = 3;
+                setProgress(35, "阶段 3/5 · 启动提权服务",
+                        "系统限制已解除，开始启动提权服务…");
+            } else if (line.contains("=== STAGEC UMH slot=")) {
+                appRaceStage = 3;
+                int tries = parseIntAfter(line, "try=");
+                int budget = 8;
+                int ti = line.indexOf("try=");
+                if (ti >= 0) {
+                    int slash = line.indexOf('/', ti + 4);
+                    if (slash >= 0) {
+                        try { budget = Integer.parseInt(line.substring(slash + 1).replaceAll("[^0-9].*$", "")); }
+                        catch (Throwable ignored) {}
+                    }
+                }
+                int pct = 37 + (budget > 0 && tries > 0 ? Math.min(17, ((tries - 1) * 17) / budget) : 0);
+                setProgress(pct, "阶段 3/5 · 启动提权服务",
+                        "正在进行第 " + tries + "/" + budget + " 次尝试…");
+            } else if (line.contains("STAGEC_SAFE_MISS")) {
+                setProgress(flowPercent, "阶段 3/5 · 启动提权服务",
+                        "本次未生效，正在自动重试…");
+            } else if (line.contains("STAGEC_POOL_RESET")) {
+                setProgress(flowPercent, flowStepTitle,
+                        "正在清理临时资源，准备下一次尝试…");
+            } else if (line.contains("STAGEC_TRIGGERED")) {
+                appRaceStage = 4;
+                setProgress(56, "阶段 4/5 · 准备模块环境", "提权服务已触发，正在初始化…");
+            } else if (line.contains("UAR_STAGEC_SETTLED")) {
+                setProgress(64, flowStepTitle, "临时资源已清理，开始等待环境稳定…");
+            }
+        }
+        if (line.contains("RESULT=ROOT_UID0")) {
+            setProgress(60, "阶段 4/5 · 准备模块环境", "已获得最高权限，准备加载模块环境…");
+        } else if (line.contains("XW_WAIT_SETTLED_FILE")) {
+            setProgress(62, flowStepTitle, "正在等待前序步骤收尾…");
+        } else if (line.contains("XW_SETTLED_FILE")) {
+            setProgress(65, flowStepTitle, "正在等待系统状态稳定（约 20 秒）…");
+        } else if (line.contains("XW_SETTLE_DONE")) {
+            setProgress(69, flowStepTitle, "环境已稳定，开始准备内核写入…");
+        } else if (line.contains("XW_BEGIN")) {
+            setProgress(71, "阶段 4/5 · 准备模块环境", "正在写入必要的加载配置…");
+        } else if (line.contains("hd load_module: pre_handler after=0")) {
+            setProgress(75, "阶段 4/5 · 准备模块环境", "关键配置已写入，正在继续处理…");
+        } else if (line.contains("XW nb after") && line.contains("nb_ok=1")) {
+            setProgress(81, "阶段 4/5 · 准备模块环境", "模块加载通道已就绪，正在收尾…");
+        } else if (line.contains("XW_ENABLERS_DONE")) {
+            setProgress(86, "阶段 5/5 · 加载 KernelSU", "前置写入全部完成，开始加载模块…");
+        } else if (line.contains("LATE_LOAD_BEGIN")) {
+            setProgress(88, "阶段 5/5 · 加载 KernelSU", "正在准备加载 KernelSU…");
+        } else if (line.contains("KALLSYMS_LIVE entries=")) {
+            setProgress(90, "阶段 5/5 · 加载 KernelSU", "正在执行模块加载…");
+        } else if (line.contains("LATE_LOAD_LIVE")) {
+            setProgress(97, "阶段 5/5 · 加载 KernelSU", "模块已加载，正在确认状态…");
+        } else if (line.contains("RESULT=KSU_LIVE")) {
+            setProgress(99, "阶段 5/5 · 加载 KernelSU", "KernelSU 已确认正常，正在完成…");
+        }
     }
 
     private void startUptimeTicker() {
@@ -1143,12 +1571,14 @@ public class MainActivity extends Activity {
                 pillDot = c(R.color.primary);
                 pillFg = c(R.color.on_primary_container);
                 badgeText = "就绪";
-                title = "环境就绪";
-                detail = "Shizuku 中转已连接，设备与内核校验通过，可加载 KernelSU";
+                title = isShizukuMode() ? "环境就绪（Shizuku）" : "环境就绪";
+                detail = isShizukuMode()
+                        ? "Shizuku shell 域执行，加载 KernelSU 更稳定"
+                        : "无需 Shizuku，直接在应用域内提权并加载 KernelSU";
                 btnBg = c(R.color.primary);
                 btnFg = c(R.color.on_primary);
                 btnIcon = R.drawable.ic_bolt;
-                btnText = "加载 KernelSU";
+                btnText = "获取 Root 权限";
                 actionable = true;
                 break;
             case RUNNING:
@@ -1156,15 +1586,19 @@ public class MainActivity extends Activity {
                 pillBg = c(R.color.primary_container);
                 pillDot = c(R.color.primary);
                 pillFg = c(R.color.on_primary_container);
-                badgeText = "加载中";
-                title = "正在加载 KernelSU";
-                detail = (phaseMessage == null || phaseMessage.isEmpty()) ? "正在执行提权与内核模块加载…" : phaseMessage;
+                badgeText = "提权中";
+                title = (flowStepTitle == null || flowStepTitle.isEmpty())
+                        ? (isShizukuMode() ? "正在通过 Shizuku 提权" : "正在提权并加载 KernelSU")
+                        : flowStepTitle;
+                String fd = (flowDetail == null || flowDetail.isEmpty()) ? "正在执行…" : flowDetail;
+                detail = fd + "（" + Math.max(0, Math.min(100, flowPercent)) + "%）";
                 btnBg = c(R.color.primary_container);
                 btnFg = c(R.color.on_primary_container);
                 btnIcon = R.drawable.ic_bolt;
-                btnText = "正在加载，请勿退出…";
+                btnText = "正在提权，请勿退出…";
                 showProgress = true;
-                progressIndet = true;
+                progressIndet = false;
+                progressFraction = Math.max(0f, Math.min(1f, flowPercent / 100f));
                 progressColor = c(R.color.primary);
                 showLiveLog = true;
                 break;
@@ -1173,13 +1607,15 @@ public class MainActivity extends Activity {
                 pillBg = c(R.color.success_container);
                 pillDot = c(R.color.success);
                 pillFg = c(R.color.on_success_container);
-                badgeText = "已加载";
-                title = "KernelSU 已激活";
-                detail = "uid=0(root) · " + contextFromSu(env);
+                badgeText = env.ksu ? "KernelSU Live" : "已就绪";
+                title = env.ksu ? "KernelSU Root 成功" : "Root 提权成功";
+                detail = env.ksu
+                        ? "KernelSU LKM 已加载（Live）· 终端执行 su -c id 获取 u:r:ksu:s0"
+                        : "uid=0(root) · " + contextFromSu(env) + " · TCP " + ROOT_SERVER_PORT;
                 btnBg = c(R.color.success);
                 btnFg = c(R.color.on_success);
                 btnIcon = R.drawable.ic_open;
-                btnText = "打开 KernelSU 管理器";
+                btnText = "查看 Root 日志与详情";
                 actionable = true;
                 break;
             case NEED_REBOOT:
@@ -1232,7 +1668,7 @@ public class MainActivity extends Activity {
                 pillFg = c(R.color.on_surface_variant);
                 badgeText = "检查中";
                 title = "正在检查环境";
-                detail = "正在探测 Shizuku 服务与内核状态…";
+                detail = "正在探测设备与内核状态（无需 Shizuku）…";
                 btnBg = c(R.color.surface_container_high);
                 btnFg = c(R.color.on_surface_variant);
                 btnIcon = R.drawable.ic_refresh;
@@ -1267,48 +1703,34 @@ public class MainActivity extends Activity {
         }
 
         updateTelemetryStrip();
+        updateExecModeButtons();
         renderPrimaryButton(btnBg, btnFg, btnIcon, btnText, actionable);
         updateContextActionTile();
         footerNote.setText(phase == Phase.UNSUPPORTED
-                ? "仅适配 vivo X500 Pro (V2608A) · Android 17 · 6.18.21"
-                : "重启后需重新加载 · 加载后请保持本应用与进程存活");
+                ? "仅支持指定 6.18.21 内核构建 · Android 17"
+                : "重启后需重新提权 · 提权后请保持驻留进程存活");
     }
 
     private void updateTelemetryStrip() {
-        // Shizuku status
-        if (phase == Phase.NO_SHIZUKU) {
-            metaShizuku.setText("未启动");
-            metaShizuku.setTextColor(c(R.color.warning));
-        } else if (phase == Phase.NO_PERMISSION) {
-            metaShizuku.setText("未授权");
-            metaShizuku.setTextColor(c(R.color.warning));
-        } else if (phase == Phase.INIT && !env.probeOk) {
+        if (phase == Phase.INIT && !env.probeOk) {
             metaShizuku.setText("检查中");
             metaShizuku.setTextColor(c(R.color.on_surface_variant));
         } else {
-            metaShizuku.setText(env.apiVersion > 0 ? ("已授权 · v" + env.apiVersion) : "已授权");
+            metaShizuku.setText(isShizukuMode() ? "Shizuku" : "App 直提");
             metaShizuku.setTextColor(c(R.color.on_surface));
         }
 
-        // KernelSU status
-        if (phase == Phase.SUCCESS) {
-            metaKsu.setText("已激活");
+        if (phase == Phase.SUCCESS || env.rootChannelOk || env.ksu) {
+            metaKsu.setText(env.ksu ? "KernelSU Live" : "uid=0 已就绪");
             metaKsu.setTextColor(c(R.color.success));
         } else if (phase == Phase.RUNNING) {
-            metaKsu.setText("加载中");
+            metaKsu.setText("提权中");
             metaKsu.setTextColor(c(R.color.primary));
-        } else if (env.ksu) {
-            metaKsu.setText("校验异常");
-            metaKsu.setTextColor(c(R.color.error));
-        } else if (phase == Phase.INIT && !env.probeOk) {
-            metaKsu.setText("—");
-            metaKsu.setTextColor(c(R.color.on_surface_variant));
         } else {
-            metaKsu.setText("未加载");
+            metaKsu.setText("未获取");
             metaKsu.setTextColor(c(R.color.on_surface_variant));
         }
 
-        // Uptime
         double cur = currentUptime();
         if (phase == Phase.WAIT_UPTIME) {
             metaUptime.setText((int) cur + " / " + (int) MIN_UPTIME + "s");
@@ -1323,22 +1745,13 @@ public class MainActivity extends Activity {
     }
 
     private void updateContextActionTile() {
-        if (phase == Phase.NO_SHIZUKU) {
-            secondaryAction = 2;
-            contextActionIcon.setImageResource(R.drawable.ic_info);
-            contextActionLabel.setText("指南");
-            btnContextAction.setClickable(true);
-            btnContextAction.setFocusable(true);
-            btnContextAction.setAlpha(1f);
-        } else {
-            secondaryAction = 1;
-            contextActionIcon.setImageResource(R.drawable.ic_refresh);
-            contextActionLabel.setText("刷新");
-            boolean enabled = (phase != Phase.RUNNING && phase != Phase.INIT);
-            btnContextAction.setClickable(enabled);
-            btnContextAction.setFocusable(enabled);
-            btnContextAction.setAlpha(enabled ? 1f : 0.48f);
-        }
+        secondaryAction = 1;
+        contextActionIcon.setImageResource(R.drawable.ic_refresh);
+        contextActionLabel.setText("刷新");
+        boolean enabled = (phase != Phase.RUNNING && phase != Phase.INIT);
+        btnContextAction.setClickable(enabled);
+        btnContextAction.setFocusable(enabled);
+        btnContextAction.setAlpha(enabled ? 1f : 0.48f);
     }
 
     private void updateLiveLogPreview() {
@@ -1388,7 +1801,7 @@ public class MainActivity extends Activity {
                 startOneTapFlow();
                 break;
             case SUCCESS:
-                openKsuManager();
+                showPage(PAGE_LOG);
                 break;
             case FAILED:
                 refreshState();
@@ -1402,9 +1815,6 @@ public class MainActivity extends Activity {
         switch (secondaryAction) {
             case 1:
                 refreshState();
-                break;
-            case 2:
-                showPage(PAGE_HELP);
                 break;
             case 3:
                 showPage(PAGE_LOG);
@@ -1573,24 +1983,50 @@ public class MainActivity extends Activity {
         if (flowRunning || phase != Phase.READY) {
             return;
         }
-        if (!ShizukuBridge.hasPermission()) {
-            refreshState();
+        String m = Build.MODEL == null ? "" : Build.MODEL;
+        if (!"V2608A".equals(m)) {
+            new android.app.AlertDialog.Builder(this)
+                    .setTitle("非实测机型提示")
+                    .setMessage("当前机型为 " + (m.isEmpty() ? "未知" : m) + "（实测基准机型为 vivo X500 Pro V2608A）。\n\n本次仅因内核构建一致而允许尝试：GKI 内核偏移相同，但厂商防护模块若编译布局不同仍可能失败或触发内核 panic。是否继续？")
+                    .setPositiveButton("继续尝试", new android.content.DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(android.content.DialogInterface dialog, int which) {
+                            startOneTapFlowConfirmed();
+                        }
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+            return;
+        }
+        startOneTapFlowConfirmed();
+    }
+
+    private void startOneTapFlowConfirmed() {
+        if (flowRunning || phase != Phase.READY) {
+            return;
+        }
+        if (isShizukuMode()) {
+            startShizukuFlow();
             return;
         }
         flowRunning = true;
         flowStage = 1;
+        flowPercent = 0;
+        flowStepTitle = "准备阶段 · 环境校验";
         flowDetail = "正在校验环境…";
+        appRaceStage = 0;
+        lastProgressMs = SystemClock.elapsedRealtime();
         phase = Phase.RUNNING;
         phaseMessage = flowDetail;
         tailEndReason = null;
         runTerminalLatch = new CountDownLatch(1);
         clearLogs();
-        log("开始一键加载 KernelSU", LOG_APP);
-        log("Shizuku 服务 uid=" + ShizukuBridge.serverUid()
-                + " · API=" + ShizukuBridge.apiVersion()
-                + " · ctx=" + ShizukuBridge.seLinuxContext(), LOG_APP);
+        log("开始应用域内一键 Root（免 Shizuku）", LOG_APP);
+        log("起始身份：UID=" + android.os.Process.myUid()
+                + " · ctx=" + readTextQuietly("/proc/self/attr/current").trim(), LOG_APP);
         lastRunBoot = prefs.getString(KEY_LAST_BOOT, "");
         setKeepScreenOn(true);
+        setWakeLock(true);
         updateUi();
         worker.execute(new Runnable() {
             @Override
@@ -1602,76 +2038,65 @@ public class MainActivity extends Activity {
 
     private void setFlowStage(int stage, String detail) {
         flowStage = stage;
-        flowDetail = detail == null ? "" : detail;
-        ui.post(new Runnable() {
-            @Override
-            public void run() {
-                if (destroyed) {
-                    return;
-                }
-                if (phase == Phase.RUNNING) {
-                    phaseMessage = flowDetail;
-                    updateUi();
-                }
-            }
-        });
+        setProgress(flowPercent, flowStepTitle, detail);
     }
 
     private void setFlowDetailFromLog(String detail) {
-        if (!flowRunning || flowStage < 3) {
+        if (!flowRunning) return;
+        setProgress(flowPercent, flowStepTitle, detail);
+    }
+
+    private void startShizukuFlow() {
+        if (flowRunning || phase != Phase.READY) {
             return;
         }
-        flowDetail = detail;
-        ui.post(new Runnable() {
+        if (!ShizukuBridge.hasPermission()) {
+            refreshState();
+            return;
+        }
+        flowRunning = true;
+        flowStage = 1;
+        flowPercent = 0;
+        flowStepTitle = "准备阶段 · Shizuku 环境校验";
+        flowDetail = "正在校验环境…";
+        lastProgressMs = SystemClock.elapsedRealtime();
+        phase = Phase.RUNNING;
+        phaseMessage = flowDetail;
+        tailEndReason = null;
+        runTerminalLatch = new CountDownLatch(1);
+        clearLogs();
+        log("开始 Shizuku（shell 域）一键 Root（更稳定的模式）", LOG_APP);
+        log("Shizuku 服务 uid=" + ShizukuBridge.serverUid()
+                + " · ctx=" + ShizukuBridge.seLinuxContext(), LOG_APP);
+        lastRunBoot = prefs.getString(KEY_LAST_BOOT, "");
+        setKeepScreenOn(true);
+        setWakeLock(true);
+        updateUi();
+        worker.execute(new Runnable() {
             @Override
             public void run() {
-                if (destroyed) {
-                    return;
-                }
-                if (phase == Phase.RUNNING) {
-                    phaseMessage = flowDetail;
-                    updateUi();
-                }
+                runShizukuOneTap();
             }
         });
     }
 
-    private void runOneTap() {
+    private void runShizukuOneTap() {
         boolean launchAttempted = false;
         try {
-            setFlowStage(1, "正在校验环境…");
-            Env e = probeEnv();
+            setProgress(2, "准备阶段 · Shizuku 环境校验", "正在通过 Shizuku shell 校验权限、内核与开机标记…");
+            Env e = probeShizukuEnv();
             if (!e.probeOk) {
                 finishFlowFailure(e.probeError, false, false);
                 return;
             }
-            if (e.ksu && e.suOk()) {
-                log("KernelSU 已经处于加载状态，无需重复执行 exploit", LOG_OK);
-                final Env finalEnv = e;
-                ui.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (destroyed) return;
-                        env = finalEnv;
-                        uptimeAtProbe = finalEnv.uptime;
-                        uptimeAtProbeMs = SystemClock.elapsedRealtime();
-                        flowRunning = false;
-                        flowStage = 0;
-                        flowDetail = "";
-                        setKeepScreenOn(false);
-                        phase = Phase.SUCCESS;
-                        phaseMessage = "su 可用";
-                        updateUi();
-                    }
-                });
+            if (e.ksu) {
+                log("KernelSU 已处于加载状态，无需重复执行", LOG_OK);
+                flowRunning = false;
+                applyRunSuccessUi(e);
                 return;
             }
-            if (!e.modelOk()) {
-                finishFlowFailure("不支持的设备型号：" + e.model, false, true);
-                return;
-            }
-            if (!e.kernelOk()) {
-                finishFlowFailure("不支持的内核构建（需 " + KERNEL_RELEASE_SUPPORTED + "）", false, true);
+            if (!KERNEL_RELEASE_CURRENT.equals(e.kernel) && !KERNEL_RELEASE_LEGACY.equals(e.kernel)) {
+                finishFlowFailure("不支持的内核构建（" + e.kernel + "）", false, true);
                 return;
             }
             if (e.expRunning()) {
@@ -1687,73 +2112,65 @@ public class MainActivity extends Activity {
                 finishFlowFailure("系统启动不足 305 秒，请稍后再试", false, false);
                 return;
             }
-            log("环境校验通过：" + e.model + " · Android " + e.release + " · " + e.kernel, LOG_OK);
+            log("环境校验通过（shell uid=" + e.uid + "）：" + e.model + " · " + e.kernel, LOG_OK);
 
-            setFlowStage(2, "正在部署载荷…");
-            ensureCorePayloads(e);
+            setProgress(6, "准备阶段 · 部署 shell 载荷", "正在通过 Shizuku 上传 A175、ksud、kernelsu.ko 并校验 MD5…");
+            ensureShizukuCorePayloads(e);
             log("核心载荷部署完成，MD5 校验通过", LOG_OK);
 
-            setFlowStage(3, "正在启动 exploit…");
-            // A leftover root-owned lpe.sock cannot be unlinked from the shell domain; the
-            // exploit's cmd_server unlinks and rebinds the path after escalation.
+            setProgress(18, "Stage 1（1/4）· 建立内核读原语", "正在通过 setsid 启动 shell 域 A175 --exploit…");
             String launch = "cd " + DIR + " ; rm -f " + RUN_SOCK + " " + DIR + "/" + RUN_LOG + " 2>/dev/null ; "
                     + "setsid sh -c 'exec " + DIR + "/" + EXP_NAME + " --exploit > "
                     + DIR + "/" + RUN_LOG + " 2>&1' </dev/null >/dev/null 2>&1 &";
-            // Record the boot id before launching so a crash cannot allow a second run in the same boot.
             lastRunBoot = e.bootId;
             prefs.edit().putString(KEY_LAST_BOOT, e.bootId).apply();
             launchAttempted = true;
             ShizukuBridge.Result lrRes = ShizukuBridge.run(launch, DIR, 20);
             if (lrRes.timedOut || lrRes.exitCode != 0) {
-                log("启动命令返回异常 rc=" + lrRes.exitCode + " " + oneLine(lrRes.output), LOG_WARN);
+                log("启动命令返回 rc=" + lrRes.exitCode + " " + oneLine(lrRes.output), LOG_WARN);
             }
             String pid = "";
             for (int i = 0; i < 30; i++) {
                 ShizukuBridge.Result pr = ShizukuBridge.run("pidof " + EXP_NAME, DIR, 10);
                 pid = pr.output == null ? "" : pr.output.trim();
-                if (!pid.isEmpty()) {
-                    break;
-                }
-                try {
-                    Thread.sleep(200);
-                } catch (InterruptedException ignored) {
-                }
+                if (!pid.isEmpty()) break;
+                try { Thread.sleep(200); } catch (InterruptedException ignored) {}
             }
             if (pid.isEmpty()) {
                 ShizukuBridge.Result chk = ShizukuBridge.run(
                         "[ -s " + DIR + "/" + RUN_LOG + " ] && echo NONEMPTY || echo EMPTY", DIR, 10);
-                String state = chk.output == null ? "" : chk.output.trim();
-                if (state.contains("NONEMPTY")) {
-                    finishFlowFailure("exploit 启动后退出", true, false);
+                String st = chk.output == null ? "" : chk.output.trim();
+                if (st.contains("NONEMPTY")) {
+                    finishFlowFailure("exploit 启动后立即退出（详见 /data/local/tmp/" + RUN_LOG + "）", true, false);
                 } else {
                     prefs.edit().remove(KEY_LAST_BOOT).apply();
-                    lastRunBoot = prefs.getString(KEY_LAST_BOOT, "");
+                    lastRunBoot = "";
                     finishFlowFailure("exploit 未能启动：" + oneLine(lrRes.output), false, false);
                 }
                 return;
             }
-            log("exploit 已启动：pid=" + pid + "（setsid 脱离会话，应用退出不影响）", LOG_OK);
-            setFlowStage(3, "exploit 运行中，请勿锁屏或结束进程");
-            attachTailAndMonitor(600);
+            log("exploit 已启动：pid=" + pid + "（shell 域，setsid 驻留）", LOG_OK);
+            setProgress(20, "Stage 1（1/4）· 建立内核读原语", "exploit 已启动（pid=" + pid + "），开始 Stage 1 竞态…");
+            attachShizukuTailAndMonitor(480);
         } catch (Throwable t) {
-            log("执行异常：" + t, LOG_ERR);
+            log("Shizuku 流程异常：" + t, LOG_ERR);
             finishFlowFailure("执行异常：" + t, launchAttempted, false);
         }
     }
 
-    private void ensureCorePayloads(Env e) throws Exception {
+    private void ensureShizukuCorePayloads(Env e) throws Exception {
         if (!MD5_EXP.equals(e.md5Exp)) {
-            uploadAsset(EXP_NAME, DIR + "/" + EXP_NAME, MD5_EXP, "755", EXP_NAME);
+            uploadShizukuAsset(EXP_NAME, DIR + "/" + EXP_NAME, MD5_EXP, "755", EXP_NAME);
         } else {
             log(EXP_NAME + " 已存在，MD5 校验通过", LOG_OK);
         }
         if (!MD5_KSUD.equals(e.md5Ksud)) {
-            uploadAsset("ksud", DIR + "/ksud", MD5_KSUD, "755", "ksud");
+            uploadShizukuAsset("ksud", DIR + "/ksud", MD5_KSUD, "755", "ksud");
         } else {
             log("ksud 已存在，MD5 校验通过", LOG_OK);
         }
         if (!MD5_KO.equals(e.md5Ko)) {
-            uploadAsset("kernelsu.ko", DIR + "/kernelsu.ko", MD5_KO, "644", "kernelsu.ko");
+            uploadShizukuAsset("kernelsu.ko", DIR + "/kernelsu.ko", MD5_KO, "644", "kernelsu.ko");
         } else {
             log("kernelsu.ko 已存在，MD5 校验通过", LOG_OK);
         }
@@ -1765,8 +2182,8 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void uploadAsset(String assetName, String remotePath, String expectedMd5,
-                             String mode, String label) throws Exception {
+    private void uploadShizukuAsset(String assetName, String remotePath, String expectedMd5,
+                                    String mode, String label) throws Exception {
         log("写入 " + label + " → " + remotePath, LOG_APP);
         String tmp = remotePath + ".tmp";
         InputStream in = getAssets().open(assetName);
@@ -1782,131 +2199,439 @@ public class MainActivity extends Activity {
         if (!out.contains(expectedMd5)) {
             throw new IOException(label + " MD5 不匹配：" + oneLine(out));
         }
-        log("已写入 " + label + "（MD5=" + expectedMd5 + "）", LOG_OK);
+        log("已写入 " + label, LOG_OK);
+    }
+
+    private volatile boolean shizukuTailFailFlag = false;
+
+    private void startShizukuLogTail() {
+        stopShizukuLogTail();
+        shizukuTailStop = false;
+        shizukuTailFailFlag = false;
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                ShizukuRemoteProcess p = null;
+                try {
+                    if (shizukuTailStop) return;
+                    p = ShizukuBridge.execShell("tail -n +1 -F " + DIR + "/" + RUN_LOG, DIR);
+                    shizukuTailProc = p;
+                    BufferedReader br = new BufferedReader(
+                            new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8));
+                    String line;
+                    while (!shizukuTailStop && (line = br.readLine()) != null) {
+                        final String l = line;
+                        if (l.contains("NOT ROOT") || l.contains("holding quarantined fds and pausing")
+                                || l.contains("[FATAL]")) {
+                            shizukuTailFailFlag = true;
+                        }
+                        ui.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (!destroyed) {
+                                    onShizukuLine(l);
+                                }
+                            }
+                        });
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    if (p != null) {
+                        try { p.destroy(); } catch (Throwable ignored) {}
+                    }
+                    if (shizukuTailProc == p) shizukuTailProc = null;
+                }
+            }
+        }, "shizuku-log-tail");
+        t.setDaemon(true);
+        shizukuTailThread = t;
+        t.start();
+    }
+
+    private void onShizukuLine(String line) {
+        addLogEntry(new LogEntry(line, classifyExploitLine(line)));
+        if (!flowRunning || !isShizukuMode() || line == null) return;
+        if (line.contains("kernel profile:")) {
+            setProgress(21, "阶段 1/4 · 读取内核信息", "内核版本匹配，正在准备读取…");
+        } else if (line.contains("stage1 read primitive ready") || line.contains("stage1 image_linear=")) {
+            setProgress(30, "阶段 1/4 · 读取内核信息", "读取已建立，正在继续处理…");
+        } else if (line.contains("stage1 done; in-place cred writes")) {
+            setProgress(40, "阶段 2/4 · 解除系统限制", "正在修改权限与系统限制…");
+        } else if (line.contains("selinux enforce='0'")) {
+            setProgress(48, "阶段 2/4 · 解除系统限制", "系统限制已解除，正在校验权限…");
+        } else if (line.contains("SUCCESS: uid=0 euid=0")) {
+            setProgress(58, "阶段 3/4 · 关闭防护", "已获取最高权限，正在关闭防护…");
+        } else if (line.contains("ksu: disabled ") || line.contains("hd nb after call=")) {
+            setProgress(70, "阶段 3/4 · 关闭防护", "正在关闭防护组件…");
+        } else if (line.contains("ksu: hd notifier neutralized=1")) {
+            setProgress(80, "阶段 3/4 · 关闭防护", "防护已关闭，准备加载模块…");
+        } else if (line.contains("ksu: kptr_restrict now=")) {
+            setProgress(85, "阶段 4/4 · 加载并确认 KernelSU", "正在执行模块加载命令…");
+        } else if (line.contains("ksu: ksud child status=")) {
+            setProgress(92, "阶段 4/4 · 加载并确认 KernelSU", "加载命令已返回，正在确认模块状态…");
+        } else if (line.contains("starting root command server")) {
+            setProgress(95, "阶段 4/4 · 加载并确认 KernelSU", "服务已启动，正在做最后确认…");
+        }
+    }
+
+    private void stopShizukuLogTail() {
+        shizukuTailStop = true;
+        ShizukuRemoteProcess p = shizukuTailProc;
+        shizukuTailProc = null;
+        if (p != null) {
+            try { p.destroy(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private void attachShizukuTailAndMonitor(int timeoutSec) {
+        startShizukuLogTail();
+        long start = SystemClock.elapsedRealtime();
+        boolean success = false;
+        String failReason = "";
+        try {
+            while (SystemClock.elapsedRealtime() - start < timeoutSec * 1000L) {
+                try {
+                    Thread.sleep(3000);
+                } catch (InterruptedException ignored) {}
+                if (destroyed) return;
+                Env chk = probeShizukuEnv();
+                if (chk.probeOk) {
+                    if (chk.ksu || chk.suOk()) {
+                        if (!chk.suOk() && chk.ksu) {
+                            for (int g = 0; g < 5 && !chk.suOk(); g++) {
+                                try { Thread.sleep(2000); } catch (InterruptedException ignored) {}
+                                Env c2 = probeShizukuEnv();
+                                if (c2.probeOk && c2.suOk()) { chk = c2; break; }
+                            }
+                        }
+                        manageShizukuManager(chk);
+                        Env c3 = probeShizukuEnv();
+                        if (c3.probeOk) chk = c3;
+                        success = true;
+                        applyRunSuccessUi(chk);
+                        log("Shizuku 模式 KernelSU 加载成功（终端执行 su -c id 验证）", LOG_OK);
+                        break;
+                    }
+                    if (shizukuTailFailFlag) {
+                        failReason = "exploit 进入安全隔离驻留但未完成 KernelSU 加载";
+                        break;
+                    }
+                    long elapsedSec = (SystemClock.elapsedRealtime() - start) / 1000L;
+                    if (SystemClock.elapsedRealtime() - lastProgressMs > 15000L && elapsedSec >= 15L) {
+                        flowDetail = "exploit 仍在运行中（已运行 " + elapsedSec + " 秒）…";
+                        phaseMessage = flowDetail;
+                        ui.post(new Runnable() {
+                            @Override public void run() {
+                                if (!destroyed && phase == Phase.RUNNING) updateUi();
+                            }
+                        });
+                    }
+                    if (!chk.expRunning() && elapsedSec > 20L) {
+                        failReason = "exploit 进程已退出但未检测到 KernelSU（驻留现场未清理）";
+                        break;
+                    }
+                }
+            }
+        } finally {
+            stopShizukuLogTail();
+        }
+        if (!success && !destroyed) {
+            if (failReason.isEmpty()) {
+                failReason = "等待 Shizuku KernelSU 加载超时（" + timeoutSec + " 秒，驻留进程未结束）";
+            }
+            finishFlowFailure(failReason, true, false);
+        }
+    }
+
+    private void manageShizukuManager(Env e) {
+        if (!e.mgrInstalled()) {
+            log("未检测到 KernelSU 管理器，尝试安装内置管理器…", LOG_APP);
+            try {
+                if (!e.mgrApkOk()) {
+                    uploadShizukuAsset("kernelsu_manager.apk", DIR + "/kernelsu_manager.apk",
+                            MD5_MGR, "644", "KernelSU 管理器");
+                }
+                ShizukuBridge.Result r = ShizukuBridge.run(
+                        "pm install -r " + DIR + "/kernelsu_manager.apk", DIR, 180);
+                log("管理器安装 rc=" + r.exitCode + " " + oneLine(r.output),
+                        r.exitCode == 0 ? LOG_OK : LOG_WARN);
+            } catch (Throwable t) {
+                log("管理器安装跳过：" + t, LOG_WARN);
+            }
+        }
+    }
+
+    private void runOneTap() {
+        boolean launchAttempted = false;
+        try {
+            setProgress(2, "准备阶段 · 环境校验", "正在校验内核、SELinux 初始 Enforcing 与单开机标记…");
+            Env e = probeEnv();
+            if (!e.probeOk) {
+                finishFlowFailure(e.probeError, false, false);
+                return;
+            }
+            if (!e.kernelOk()) {
+                finishFlowFailure("不支持的内核构建（需 " + KERNEL_RELEASE_CURRENT + "）", false, true);
+                return;
+            }
+            if (e.ksu || (e.rootChannelOk && e.logDone > 0)) {
+                log("本机 Root / KernelSU 已处于运行状态，无需重复执行", LOG_OK);
+                applyRunSuccessUi(e);
+                return;
+            }
+            if (e.expRunning()) {
+                finishFlowFailure("检测到已有 exploit 进程，不能重复执行", true, false);
+                return;
+            }
+            String lr = prefs.getString(KEY_LAST_BOOT, "");
+            if (!lr.isEmpty() && lr.equals(e.bootId)) {
+                finishFlowFailure("本次开机已经执行过 exploit", true, false);
+                return;
+            }
+            if (e.uptime < MIN_UPTIME) {
+                finishFlowFailure("系统启动不足 305 秒，请稍后再试", false, false);
+                return;
+            }
+            log("环境校验通过：" + e.model + " · Android " + e.release + " · " + e.kernel
+                    + " · uptime=" + (int) e.uptime + "s · SELinux=" + e.enforce, LOG_OK);
+
+            setProgress(4, "准备阶段 · 准备载荷参数", "正在释放 profile 与符号表并清理旧 marker…");
+            File prof = prepareRunFiles();
+            String libDir = getApplicationInfo().nativeLibraryDir;
+            File payload = new File(libDir, "libpayload.so");
+            File helper = new File(libDir, "libroothelper.so");
+            if (!payload.isFile() || !payload.canExecute() || !helper.isFile() || !helper.canExecute()) {
+                finishFlowFailure("native 载荷未就绪（libpayload/libroothelper 不可执行）", false, false);
+                return;
+            }
+            log("载荷就绪：" + payload.getAbsolutePath(), LOG_OK);
+
+            appRaceStage = 1;
+            setProgress(6, "Stage A（1/5）· KASLR 与受控页定位", "正在启动 libpayload，开始 Stage A 竞态…");
+            String[] cmd = {
+                    payload.getAbsolutePath(),
+                    "--profile", prof.getAbsolutePath(),
+                    "--helper", helper.getAbsolutePath(),
+                    "--marker", new File(getFilesDir(), "umh_marker.txt").getAbsolutePath()
+            };
+            ProcessBuilder pb = new ProcessBuilder(cmd);
+            pb.redirectErrorStream(true);
+            pb.directory(getFilesDir());
+            String[][] envs = {
+                    {"DELAY_US", "50"}, {"NO_ROT", "1"}, {"PORT_SHIFT", "0"},
+                    {"STAGE_BANDS", "4"},
+                {"BIGTX_WAVE", "4096"}, {"MID_PCP_PRIME", "0"}, {"LEAK_ATTEMPTS", "32"}, {"GATE_ATTEMPTS", "32"},
+                    {"STORM_TIMERS", "6000"}, {"STORM_LEAD_US", "15000"},
+                    {"STORM_SEND_BEFORE_US", "80"}, {"UAR_UNLOAD_GUARD", "0"},
+                    {"QSLOT", "0"}, {"STAGEC_DIAG", "1"}, {"KSU_WSERVER", "0"},
+                    {"FIX_FLUSH_POOL", "1"},
+                    {"SWEEP_DRAIN_CLEANUP_CPU", "1"},
+                    {"STAGEC_MISS_WAIT_MS", "1500"}, {"STAGEC_MAX_BANDS", "2"},
+                    {"STAGEC_MAX_SLOTS", String.valueOf(prefs.getInt(KEY_STAGEC_SLOTS, 8))}, {"SPARES_MAX", "16384"},
+                    {"STAGEB_MAX_SLOTS", "8"},
+                    {"LPE_WORK_DIR", getFilesDir().getAbsolutePath()},
+                    {"LPE_TRACE_PATH", new File(getFilesDir(), "lpe_trace.log").getAbsolutePath()}
+            };
+            for (String[] kv : envs) pb.environment().put(kv[0], kv[1]);
+
+            lastRunBoot = e.bootId;
+            prefs.edit().putString(KEY_LAST_BOOT, e.bootId).apply();
+            launchAttempted = true;
+            java.lang.Process proc = pb.start();
+            tailProcess = proc;
+            currentRunLogFile = new File(getFilesDir(), "lpe_run.log");
+            runTerminalLatch = new CountDownLatch(1);
+            tailEndReason = null;
+            startLogTail();
+            startMarkerTail();
+            log("exploit 已启动（App 域 PID 见子进程，勿强停应用），正在监控…", LOG_OK);
+            attachTailAndMonitor(600);
+        } catch (Throwable t) {
+            log("执行异常：" + t, LOG_ERR);
+            finishFlowFailure("执行异常：" + t, launchAttempted, false);
+        }
+    }
+
+    private void extractAssetTo(String assetName, File out) throws Exception {
+        InputStream in = getAssets().open(assetName);
+        FileOutputStream fos = new FileOutputStream(out, false);
+        byte[] buf = new byte[65536];
+        int n;
+        while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+        fos.flush();
+        fos.close();
+        in.close();
+        out.setReadable(true, false);
+        out.setExecutable(true, false);
+    }
+
+    private File prepareRunFiles() throws Exception {
+        File prof = new File(getFilesDir(), "profile.json");
+        extractAssetTo("profile.json", prof);
+        extractAssetTo("ksud", new File(getFilesDir(), "ksud"));
+        extractAssetTo("kernelsu.ko", new File(getFilesDir(), "kernelsu.ko"));
+        extractAssetTo("ksyms_off.txt", new File(getFilesDir(), "ksyms_off.txt"));
+        File marker = new File(getFilesDir(), "umh_marker.txt");
+        if (marker.exists()) marker.delete();
+        new File(getFilesDir(), "umh_marker.txt.settled").delete();
+        new File(getFilesDir(), "xwrite_done.txt").delete();
+        new File(getFilesDir(), "ksu_helper.log").delete();
+        new File(getFilesDir(), "ksu_late_load.log").delete();
+        File logFile = new File(getFilesDir(), "lpe_run.log");
+        FileOutputStream trunc = new FileOutputStream(logFile, false);
+        trunc.close();
+        return prof;
+    }
+
+    private void startMarkerTail() {
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                long deadline = System.currentTimeMillis() + 420000L;
+                int reportedLines = 0;
+                while (System.currentTimeMillis() < deadline && !destroyed) {
+                    try {
+                        Thread.sleep(1500);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    File mf = new File(getFilesDir(), "umh_marker.txt");
+                    if (!mf.exists()) continue;
+                    String txt = readTextQuietly(mf.getAbsolutePath());
+                    if (txt.isEmpty()) continue;
+                    String[] lines = txt.split("\n");
+                    for (int i = reportedLines; i < lines.length; i++) {
+                        String l = lines[i].trim();
+                        if (l.isEmpty()) continue;
+                        log("[helper] " + l, LOG_INFO);
+                        onAppProgressLine(l, true);
+                    }
+                    reportedLines = lines.length;
+                    if (txt.contains("KSU_HELPER_DONE")) return;
+                }
+            }
+        }, "marker-tail");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void applyRunSuccessUi(final Env e) {
+        ui.post(new Runnable() {
+            @Override
+            public void run() {
+                if (destroyed) return;
+                env = e;
+                uptimeAtProbe = e.uptime;
+                uptimeAtProbeMs = SystemClock.elapsedRealtime();
+                flowRunning = false;
+                flowStage = 0;
+                flowDetail = "";
+                setKeepScreenOn(false);
+                setWakeLock(false);
+                stopUptimeTicker();
+                phase = Phase.SUCCESS;
+                phaseMessage = e.ksu ? "KernelSU LKM 已加载（Live）· Root 就绪" : "Root 服务已就绪（uid=0）";
+                if (e.rootChannelOk) {
+                    log("Root 命令通道校验通过 127.0.0.1:" + ROOT_SERVER_PORT + " · " + e.su, LOG_OK);
+                }
+                if (e.ksu) {
+                    log("KernelSU LKM 已加载并处于 Live 状态（SELinux 恢复 Enforcing 属正常现象）", LOG_OK);
+                    log("验证方式：adb shell su -c id（应返回 uid=0 context=u:r:ksu:s0）", LOG_OK);
+                } else {
+                    log("KernelSU LKM 未确认加载，当前为 uid=0 Root 服务", LOG_WARN);
+                }
+                updateUi();
+            }
+        });
     }
 
     private void attachExistingRun() {
-        if (flowRunning) {
-            return;
-        }
+        if (flowRunning) return;
         flowRunning = true;
         flowStage = 3;
-        flowDetail = "正在重新接入 exploit 日志…";
+        flowDetail = "检测到正在运行的提权进程，等待结果…";
         phase = Phase.RUNNING;
         phaseMessage = flowDetail;
-        tailEndReason = null;
         runTerminalLatch = new CountDownLatch(1);
-        log("检测到正在运行的 exploit（pid=" + env.expPid + "），重新接入日志…", LOG_WARN);
         setKeepScreenOn(true);
+        setWakeLock(true);
         updateUi();
         worker.execute(new Runnable() {
             @Override
             public void run() {
-                try {
-                    attachTailAndMonitor(600);
-                } catch (Throwable t) {
-                    finishFlowFailure("接入日志异常：" + t, true, false);
-                }
+                attachTailAndMonitor(240);
             }
         });
     }
 
     private void attachTailAndMonitor(int timeoutSec) {
-        startLogTail();
         boolean ended = false;
         try {
             CountDownLatch latch = runTerminalLatch;
             if (latch != null) {
                 ended = latch.await(timeoutSec, TimeUnit.SECONDS);
+            } else {
+                for (int i = 0; i < timeoutSec * 2; i++) {
+                    if (new File(getFilesDir(), "umh_marker.txt").exists()) { ended = true; break; }
+                    Thread.sleep(500);
+                }
             }
         } catch (InterruptedException ignored) {
-        }
-        if (destroyed) {
-            stopLogTail();
-            return;
-        }
-        if (!ended) {
-            tailEndReason = "timeout";
-            log("等待 exploit 结束超时（" + timeoutSec + " 秒）；进程不会被结束", LOG_ERR);
         }
         try {
-            Thread.sleep(600);
+            Thread.sleep(800);
         } catch (InterruptedException ignored) {
         }
-        stopLogTail();
-
-        Env e = probeEnv();
-        if (!e.probeOk) {
-            finishFlowFailure("无法校验结果：" + e.probeError, true, false);
-            return;
-        }
-        if (e.ksu && e.suOk()) {
-            log("校验通过：/proc/modules 含 kernelsu，su -c id = " + e.su, LOG_OK);
-            manageManager(e);
-            Env e2 = probeEnv();
-            if (e2.probeOk) {
-                e = e2;
-            }
-            final Env finalEnv = e;
-            ui.post(new Runnable() {
-                @Override
-                public void run() {
-                    if (destroyed) {
-                        return;
-                    }
-                    env = finalEnv;
-                    uptimeAtProbe = finalEnv.uptime;
-                    uptimeAtProbeMs = SystemClock.elapsedRealtime();
-                    flowRunning = false;
-                    flowStage = 0;
-                    flowDetail = "";
-                    setKeepScreenOn(false);
-                    stopUptimeTicker();
-                    phase = Phase.SUCCESS;
-                    phaseMessage = "su 可用";
-                    log("KernelSU 加载成功", LOG_OK);
-                    updateUi();
+        int maxPolls = ended ? 300 : 60;
+        for (int i = 0; i < maxPolls; i++) {
+            File marker = new File(getFilesDir(), "umh_marker.txt");
+            String mt = readTextQuietly(marker.getAbsolutePath());
+            if (mt.contains("KSU_HELPER_DONE") && mt.contains("RESULT=")) {
+                Env chk = probeEnv();
+                if (mt.contains("RESULT=KSU_LIVE") || chk.ksu || chk.rootChannelOk) {
+                    log("提权与后段流程完成，marker 校验通过", LOG_OK);
+                    applyRunSuccessUi(chk);
+                    return;
                 }
-            });
-        } else {
-            String reason;
-            if (tailEndReason != null && tailEndReason.startsWith("timeout")) {
-                reason = "等待 KernelSU 加载超时";
-            } else {
-                reason = "exploit 已结束，但未检测到可用的 KernelSU";
-            }
-            finishFlowFailure(reason, true, false);
-        }
-    }
-
-    private void manageManager(Env e) {
-        if (!e.mgrInstalled()) {
-            log("未检测到 KernelSU 管理器，开始安装内置管理器…", LOG_APP);
-            if (!e.mgrApkOk()) {
-                try {
-                    uploadAsset("kernelsu_manager.apk", DIR + "/kernelsu_manager.apk", MD5_MGR, "644", "KernelSU 管理器");
-                } catch (Throwable t) {
-                    log("管理器载荷写入失败：" + t + "（可稍后手动安装）", LOG_ERR);
+                if (!destroyed) {
+                    finishFlowFailure("后段已执行但 KernelSU 未确认 Live（详见日志/marker），建议重启手机后重试", true, false);
                     return;
                 }
             }
-            ShizukuBridge.Result r = ShizukuBridge.run(
-                    "pm install -r " + DIR + "/kernelsu_manager.apk", DIR, 180);
-            log("pm install rc=" + r.exitCode + " " + oneLine(r.output),
-                    r.exitCode == 0 ? LOG_OK : LOG_ERR);
-            Env chk = probeEnv();
-            if (chk.mgrInstalled()) {
-                e.mgr = chk.mgr;
+            if (i % 3 == 0) {
+                String rt = readTextQuietly(new File(getFilesDir(), "lpe_run.log").getAbsolutePath());
+                if ((rt.contains("STAGEC_FAIL_FAST") || rt.contains("STAGEB_FAIL_FAST") || rt.contains("STAGEC_GATE_MISSED")
+                        || rt.contains("STAGEB_GATE_MISSED") || rt.contains("STAGEA_FAILED"))
+                        && !mt.contains("ROOT_SERVER_PORT")) {
+                    if (!destroyed) {
+                        finishFlowFailure("Stage 槽位未命中，已安全止损并驻留；建议重启手机后重试", true, false);
+                    }
+                    return;
+                }
+            }
+            try {
+                Thread.sleep(1000);
+            } catch (InterruptedException ignored) {
             }
         }
-        if (!e.mgrInstalled()) {
-            log("仍未检测到 KernelSU 管理器，请稍后手动安装", LOG_WARN);
-            return;
+        if (destroyed) return;
+        String reason;
+        if (!ended || (tailEndReason != null && tailEndReason.startsWith("timeout"))) {
+            reason = "等待提权完成超时（" + timeoutSec + " 秒）；驻留进程不会被结束";
+        } else {
+            String mt = readTextQuietly(new File(getFilesDir(), "umh_marker.txt").getAbsolutePath());
+            String rt = readTextQuietly(new File(getFilesDir(), "lpe_run.log").getAbsolutePath());
+            if (rt.contains("STAGEC_GATE_MISSED") || rt.contains("STAGEC_FAIL_FAST") || rt.contains("STAGEB_FAIL_FAST")
+                    || rt.contains("STAGEB_GATE_MISSED")) {
+                reason = "Stage 槽位未命中，已安全止损并驻留；建议重启手机后重试";
+            } else {
+                reason = "exploit 已结束但未确认 Root 服务（需重启后重试）";
+                if (mt.length() > 0) {
+                    reason = "Root 服务校验未通过（详见日志/marker）";
+                }
+            }
         }
-        ShizukuBridge.Result r2 = ShizukuBridge.run("pm enable " + PKG_KSU, DIR, 30);
-        if (r2.output != null && !r2.output.trim().isEmpty()) {
-            log("pm enable：" + oneLine(r2.output), LOG_APP);
-        }
+        finishFlowFailure(reason, true, false);
     }
 
     private void finishFlowFailure(final String msg, final boolean markReboot, final boolean unsupported) {
@@ -1921,6 +2646,7 @@ public class MainActivity extends Activity {
                 flowStage = 0;
                 flowDetail = "";
                 setKeepScreenOn(false);
+                setWakeLock(false);
                 stopUptimeTicker();
                 if (markReboot) {
                     phase = Phase.NEED_REBOOT;
@@ -1947,21 +2673,28 @@ public class MainActivity extends Activity {
     private void startLogTail() {
         stopLogTail();
         tailStop = false;
+        final java.lang.Process p = tailProcess;
+        final File logFile = currentRunLogFile;
+        if (p == null) return;
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
-                ShizukuRemoteProcess p = null;
+                FileOutputStream fos = null;
                 try {
-                    if (tailStop) {
-                        return;
+                    if (logFile != null) {
+                        fos = new FileOutputStream(logFile, true);
                     }
-                    p = ShizukuBridge.execShell(
-                            "tail -n +1 -F " + DIR + "/" + RUN_LOG, DIR);
-                    tailProcess = p;
                     BufferedReader br = new BufferedReader(
                             new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8));
                     String line;
                     while (!tailStop && (line = br.readLine()) != null) {
+                        if (fos != null) {
+                            try {
+                                fos.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+                                fos.flush();
+                            } catch (Throwable ignored) {
+                            }
+                        }
                         final String l = line;
                         ui.post(new Runnable() {
                             @Override
@@ -1974,35 +2707,23 @@ public class MainActivity extends Activity {
                         if (isTerminalLine(l)) {
                             tailEndReason = "line";
                             CountDownLatch latch = runTerminalLatch;
-                            if (latch != null) {
-                                latch.countDown();
-                            }
+                            if (latch != null) latch.countDown();
                         }
                     }
                     if (!tailStop) {
                         tailEndReason = "eof";
                         CountDownLatch latch = runTerminalLatch;
-                        if (latch != null) {
-                            latch.countDown();
-                        }
+                        if (latch != null) latch.countDown();
                     }
                 } catch (Throwable t) {
                     if (!tailStop) {
                         tailEndReason = "error:" + t;
                         CountDownLatch latch = runTerminalLatch;
-                        if (latch != null) {
-                            latch.countDown();
-                        }
+                        if (latch != null) latch.countDown();
                     }
                 } finally {
-                    if (p != null) {
-                        try {
-                            p.destroy();
-                        } catch (Throwable ignored) {
-                        }
-                    }
-                    if (tailProcess == p) {
-                        tailProcess = null;
+                    if (fos != null) {
+                        try { fos.close(); } catch (Throwable ignored) {}
                     }
                 }
             }
@@ -2013,47 +2734,39 @@ public class MainActivity extends Activity {
     }
 
     private void stopLogTail() {
+        // Never destroy() the exploit process or close its pipe forcibly: it holds
+        // morphed descriptors and must stay alive in pause_retain.
         tailStop = true;
-        ShizukuRemoteProcess p = tailProcess;
-        tailProcess = null;
-        if (p != null) {
-            try {
-                p.destroy();
-            } catch (Throwable ignored) {
-            }
-        }
     }
 
     private static boolean isTerminalLine(String l) {
-        return l.contains("lpe sequence done; pausing")
-                || l.contains("[FATAL]")
-                || l.contains("NOT ROOT")
-                || l.contains("holding quarantined fds and pausing");
+        return l.contains("PAUSE_RETAIN")
+                || l.contains("FAILSTOP")
+                || l.contains("STAGEC_FAIL_FAST") || l.contains("STAGEB_FAIL_FAST")
+                || l.contains("STAGEB_GATE_MISSED")
+                || l.contains("STAGEC_GATE_MISSED")
+                || l.contains("STAGEA_FAILED")
+                || l.contains("EXEC_ERR");
     }
 
     private void onExploitLine(String line) {
         int type = classifyExploitLine(line);
         addLogEntry(new LogEntry(line, type));
-        if (line.contains("ROOT gate success")) {
-            setFlowDetailFromLog("已拿到提权原语，正在写入内核…");
-        } else if (line.contains("hd notifier neutralized=1")) {
-            setFlowDetailFromLog("hooks_defend 已绕过，正在加载 kernelsu.ko…");
-        } else if (line.contains("ksud child status=0")) {
-            setFlowDetailFromLog("ksud 已返回，正在校验 KernelSU…");
-        }
+        onAppProgressLine(line, false);
     }
 
     private static int classifyExploitLine(String l) {
-        if (l.contains("FATAL") || l.contains("NOT ROOT") || l.contains("failed")
-                || l.contains("mismatch") || l.contains("refuse") || l.contains("error")) {
+        if (l.contains("FAILSTOP") || l.contains("STAGEB_GATE_MISSED")
+                || l.contains("STAGEC_GATE_MISSED") || l.contains("STAGEC_FAIL_FAST") || l.contains("STAGEA_FAILED")
+                || l.contains("EXEC_ERR") || l.contains("FATAL")) {
             return LOG_ERR;
         }
-        if (l.contains("ROOT gate success") || l.contains("OK")
-                || l.contains("hd notifier neutralized=1") || l.contains("status=0")
-                || l.contains("success")) {
+        if (l.contains("STAGEA_SUCCESS") || l.contains("STAGEB_TRIGGERED")
+                || l.contains("STAGEC_TRIGGERED") || l.contains("RESULT=ROOT_UID0")
+                || l.contains("fake verify OK") || l.contains("verify OK")) {
             return LOG_OK;
         }
-        if (l.contains("gate miss") || l.contains("retry")) {
+        if (l.contains("SAFE_MISS") || l.contains("retry") || l.contains("gate miss")) {
             return LOG_WARN;
         }
         return LOG_INFO;
@@ -2088,6 +2801,9 @@ public class MainActivity extends Activity {
     }
 
     private void addLogEntry(LogEntry e) {
+        if (e != null && e.text != null) {
+            Log.i(LOG_TAG, e.text);
+        }
         logEntries.add(e);
         if (logEntries.size() > MAX_LOG) {
             while (logEntries.size() > MAX_LOG - 300) {
@@ -2158,6 +2874,22 @@ public class MainActivity extends Activity {
             return true;
         } catch (Throwable t) {
             return false;
+        }
+    }
+
+    private void setWakeLock(boolean on) {
+        try {
+            if (on) {
+                if (wakeLock == null) {
+                    PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "lpe:tool");
+                }
+                if (!wakeLock.isHeld()) wakeLock.acquire(10 * 60 * 1000L);
+            } else if (wakeLock != null && wakeLock.isHeld()) {
+                wakeLock.release();
+            }
+        } catch (Throwable t) {
+            Log.w(LOG_TAG, "wakelock error " + t);
         }
     }
 

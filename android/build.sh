@@ -21,7 +21,16 @@ done
 
 cd "$ROOT"
 rm -rf build
-mkdir -p build/gen build/classes build/dex
+mkdir -p build/gen build/classes build/dex build/stage/lib/arm64-v8a
+for so in libpayload.so libroothelper.so libxwrite.so; do
+  if [ ! -f "native-libs/arm64-v8a/$so" ]; then
+    echo "native library $so missing; building from exploit/umh sources..." >&2
+    ANDROID_SDK_ROOT="$SDK" bash "$ROOT/../exploit/umh/build_native.sh"
+    break
+  fi
+done
+cp native-libs/arm64-v8a/libpayload.so native-libs/arm64-v8a/libroothelper.so native-libs/arm64-v8a/libxwrite.so build/stage/lib/arm64-v8a/
+chmod 755 build/stage/lib/arm64-v8a/libpayload.so build/stage/lib/arm64-v8a/libroothelper.so build/stage/lib/arm64-v8a/libxwrite.so
 
 "$BT/aapt2" compile --dir res -o build/res.zip
 "$BT/aapt2" link -I "$JAR" --manifest AndroidManifest.xml -A assets -o build/unsigned.apk --java build/gen --auto-add-overlay build/res.zip
@@ -35,8 +44,9 @@ find java build/gen -name "*.java" > build/sources.txt
   libs/api.jar libs/aidl.jar libs/shared.jar libs/provider.jar libs/annotation.jar
 cp build/unsigned.apk build/unaligned.apk
 (cd build/dex && zip -q -j ../unaligned.apk classes.dex)
+(cd build/stage && zip -q -0 -r ../unaligned.apk lib)
 
-"$BT/zipalign" -f 4 build/unaligned.apk build/aligned.apk
+"$BT/zipalign" -f -p 4 build/unaligned.apk build/aligned.apk
 
 if [ ! -f "$KEYSTORE" ]; then
   "$KEYTOOL" -genkeypair -keystore "$KEYSTORE" -alias "$KS_ALIAS" -keyalg RSA -keysize 2048 \

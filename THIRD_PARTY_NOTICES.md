@@ -19,3 +19,7 @@ It bundles or links against the following third-party components, which remain u
 - **AndroidX Annotation** — https://developer.android.com/jetpack/androidx — Apache-2.0  
   Bundled library (redistributed unmodified): `android/libs/annotation.jar`  
   License text: `LICENSES/Apache-2.0.txt`.
+
+- **研究参考与技术致谢（非二进制捆绑）**
+  - CVE-2026-143204 原始漏洞研究：Hyunwoo Kim（@v4bel）。
+  - App 域 UMH 链（`exploit/umh/uar_61821.c` / `race_61821.inc`）源自 6.18.21 `untrusted_app` 链的移植与适配；KernelSU `ksud` 符号表通过私有 mount namespace 绑定挂载规避 `kptr_restrict` / `hooks_defend` sysctl 拦截的思路参考自 AwesomeHyper 的 vivo KernelSU 适配工作。
